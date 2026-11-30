@@ -384,10 +384,10 @@ public class QrGoParityTests
         Assert.Equal(EidQrErrorCodes.DataInvalid, await Code(Jws(Payload().Replace("\"citizenid\"", "\"dan\\n\"", StringComparison.Ordinal))));
         Assert.Null(EidQr.B64UrlOrNull("QQ\n"));
         Assert.Equal(EidQrErrorCodes.FormatInvalid, Assert.Throws<EidQrException>(() => EidQr.Parse("EIDMN-QR1:" + new string('A', 42) + "\nA")).Code);
-        Assert.False(SealRegisterRules.DocId.IsMatch("6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f\n"));
-        Assert.False(SealRegisterRules.Hex64.IsMatch(new string('a', 64) + "\n"));
-        Assert.False(SealRegisterRules.Org.IsMatch("NTRMN-1\n"));
-        Assert.True(SealRegisterRules.DocId.IsMatch("6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"));
+        Assert.DoesNotMatch(SealRegisterRules.DocId, "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f\n");
+        Assert.DoesNotMatch(SealRegisterRules.Hex64, new string('a', 64) + "\n");
+        Assert.DoesNotMatch(SealRegisterRules.Org, "NTRMN-1\n");
+        Assert.Matches(SealRegisterRules.DocId, "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f");
     }
 
     [Fact]
