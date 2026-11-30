@@ -84,6 +84,8 @@ internal sealed class ParsedCert
     }
 
     public byte[] Raw { get; private set; } = Array.Empty<byte>();
+    /// <summary>X.509 хувилбар 1–3 (Go <c>Certificate.Version</c>).</summary>
+    public int Version { get; private set; } = 1;
     public byte[] Tbs { get; private set; } = Array.Empty<byte>();
     public AlgorithmId SignatureAlgorithm { get; private set; } = new("", null);
     public byte[] Signature { get; private set; } = Array.Empty<byte>();
@@ -225,10 +227,11 @@ internal sealed class ParsedCert
         }
 
         var tbs = new AsnReader(tbsRaw, AsnEncodingRules.DER).ReadSequence();
+        var version = 0;
         if (tbs.HasData && tbs.PeekTag().HasSameClassAndValue(Ctx(0)))
         {
             var v = tbs.ReadSequence(Ctx(0));
-            if (!v.TryReadInt32(out var version) || version < 0 || version > 2)
+            if (!v.TryReadInt32(out version) || version < 0 || version > 2)
             {
                 throw new FormatException("x509: version буруу");
             }
@@ -291,6 +294,7 @@ internal sealed class ParsedCert
         var c = new ParsedCert
         {
             Raw = der,
+            Version = version + 1,
             Tbs = tbsRaw,
             SignatureAlgorithm = AlgorithmId.Parse(outerAlg),
             Signature = signature,
