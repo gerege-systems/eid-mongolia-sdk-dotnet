@@ -1195,6 +1195,9 @@ public sealed class ResponseValidator
         return CriticalFail(ca) ?? EkuFail(ca, usage);
     }
 
+    /// <summary>Go <c>criticalUnhandled</c>: <see cref="HandledCritical"/>-д байхгүй critical extension байгаа эсэх.</summary>
+    internal static bool HasUnhandledCritical(ParsedCert c) => CriticalFail(c) is not null;
+
     private static Fail? CriticalFail(ParsedCert c)
     {
         foreach (var e in c.Extensions)
