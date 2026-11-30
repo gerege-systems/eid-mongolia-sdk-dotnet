@@ -271,36 +271,123 @@ public class QrGoParityTests
         Assert.Equal(EidQrErrorCodes.JwsMalformed, await Code(SignSegments(B64U(Header(P.Value.Leaf, P.Value.Ca)), B64U(p))));
     }
 
+    private static string PayloadWith(string extra) => Payload(Iat.ToString(), (Iat + 300).ToString(), extra);
+
     [Fact]
-    public async Task UnpairedSurrogateEscapesBecomeReplacementCharacters()
+    public async Task UnpairedSurrogateEscapesAreRejectedEverywhere()
     {
+        var lone = U("d800");
+        var low = U("dc00");
+        // Уншсан мөрийн байрлалын дүрэм кодыг шийднэ (0.18.0 шиг): fields утга / түлхүүр, data-ийн гишүүн, source → DATA;
+        // claim → CLAIMS; header → HEADER.
+        Assert.Equal(EidQrErrorCodes.DataInvalid, await Code(Jws(Payload().Replace("\"Бат\"", "\"" + lone + "x\"", StringComparison.Ordinal))));
+        Assert.Equal(EidQrErrorCodes.DataInvalid, await Code(Jws(Payload().Replace("\"reg_no\"", "\"" + low + "\"", StringComparison.Ordinal))));
+        Assert.Equal(EidQrErrorCodes.DataInvalid, await Code(Jws(Payload().Replace("\"source\":", "\"" + low + "\":1,\"source\":", StringComparison.Ordinal))));
+        Assert.Equal(EidQrErrorCodes.DataInvalid, await Code(Jws(Payload().Replace("\"citizenid\"", "\"" + low + "\"", StringComparison.Ordinal))));
+        Assert.Equal(EidQrErrorCodes.ClaimsInvalid, await Code(Jws(Payload().Replace("\"iss\":\"https://ca.eidmongolia.mn\"", "\"iss\":\"" + low + "\"", StringComparison.Ordinal))));
+        Assert.Equal(EidQrErrorCodes.HeaderInvalid, await Code(Jws(Header(P.Value.Leaf, P.Value.Ca).Replace("eidmn-myqr+jwt", lone, StringComparison.Ordinal), Payload())));
+        // Уншигддаггүй мөр (үл мэдэх claim-ийн нэр / утга, ямар ч гүнд) → claim-уудын дараа JWS_MALFORMED.
+        Assert.Equal(EidQrErrorCodes.JwsMalformed, await Code(Jws("{\"" + low + "\":1," + Payload()[1..])));
+        Assert.Equal(EidQrErrorCodes.JwsMalformed, await Code(Jws(PayloadWith(",\"ext\":[{\"a\":\"" + lone + "\"}]"))));
+        Assert.Equal(EidQrErrorCodes.JwsMalformed, await Code(Jws(PayloadWith(",\"ext\":\"" + lone + U("0041") + "\""))));
+        Assert.Equal(EidQrErrorCodes.JwsMalformed, await Code(Jws(PayloadWith(",\"ext\":\"" + U("de00") + U("d83d") + "\""))));
+        // Зөв хос, escape хийсэн backslash-ийн дараах "u", утга дахь шууд U+FFFD — хүлээн авна.
         var fffd = char.ConvertFromUtf32(0xFFFD);
-        var p = Payload().Replace("\"given_name\":\"Бат\"",
-            "\"given_name\":\"" + U("d800") + "x\",\"" + U("dc00") + "\":\"" + U("d83d") + U("de00") + "\"", StringComparison.Ordinal);
-        var r = await EidQr.VerifyAsync(Jws(p), Expect(), Trust());
-        Assert.Equal(new KeyValuePair<string, string>("given_name", fffd + "x"), r.Data[1]);
-        Assert.Equal(new KeyValuePair<string, string>(fffd, char.ConvertFromUtf32(0x1F600)), r.Data[2]);
-        // Хоёр өөр ганц surrogate тайлсны дараа ижил түлхүүр → давхардсан → QR_DATA_INVALID.
-        var d = Payload().Replace("\"given_name\":\"Бат\"", "\"" + U("d800") + "\":\"a\",\"" + U("dbff") + "\":\"b\"", StringComparison.Ordinal);
-        Assert.Equal(EidQrErrorCodes.DataInvalid, await Code(Jws(d)));
-        Assert.Equal(fffd + "A", QrJson.Str("\"" + U("d800") + U("0041") + "\""));
-        // U+FFFD = 3 UTF-8 байт: 682 ширхэг + "ab" = 2048 байт багтана, + "abc" багтахгүй.
-        var many = string.Concat(Enumerable.Repeat(U("d800"), 682));
-        Assert.Equal("OK", await Code(Jws(Payload().Replace("\"Бат\"", "\"" + many + "ab\"", StringComparison.Ordinal))));
-        Assert.Equal(EidQrErrorCodes.DataInvalid, await Code(Jws(Payload().Replace("\"Бат\"", "\"" + many + "abc\"", StringComparison.Ordinal))));
+        var ok = PayloadWith(",\"ext\":\"\\\\ud800\"").Replace("\"Бат\"", "\"" + U("d83d") + U("de00") + fffd + "\"", StringComparison.Ordinal);
+        var r = await EidQr.VerifyAsync(Jws(ok), Expect(), Trust());
+        Assert.Equal(char.ConvertFromUtf32(0x1F600) + fffd, r.Data[1].Value);
+        Assert.Null(QrJson.Str("\"" + lone + U("0041") + "\""));
+        Assert.True(QrJson.LoneSurrogate("{\"a\":\"" + low + "\"}"));
+        Assert.False(QrJson.LoneSurrogate("{\"a\":\"" + U("d83d") + U("de00") + "\"}"));
     }
 
     [Fact]
-    public async Task NestingDepthIsGos()
+    public async Task FieldKeysFollowTheCaKeyCheck()
     {
-        var max = QrJson.MaxDepth;
-        Assert.NotNull(QrJson.Members("{\"a\":" + new string('[', max) + new string(']', max) + "}"));
-        Assert.Null(QrJson.Members("{\"a\":" + new string('[', max + 1) + new string(']', max + 1) + "}"));
-        Assert.NotNull(QrJson.Members("{\"a\":" + string.Concat(Enumerable.Repeat("{\"b\":", max)) + "1" + new string('}', max) + "}"));
+        // CA checkMyQRKey: 1–64 code point, C0 / C1 удирдлагын тэмдэгтгүй, U+FFFD-гүй (шууд эсвэл escape).
+        var keys = new[]
+        {
+            U("fffd"), "a" + char.ConvertFromUtf32(0xFFFD) + "b", "a" + char.ConvertFromUtf32(0x85), "a" + U("001f"), "", new string('к', 65),
+        };
+        foreach (var key in keys)
+        {
+            Assert.Equal(EidQrErrorCodes.DataInvalid, await Code(Jws(Payload().Replace("\"reg_no\"", "\"" + key + "\"", StringComparison.Ordinal))));
+        }
+        Assert.Equal("OK", await Code(Jws(Payload().Replace("\"reg_no\"", "\"" + new string('к', 63) + char.ConvertFromUtf32(0x1F600) + "\"", StringComparison.Ordinal))));
+    }
+
+    [Fact]
+    public async Task NestingDepthIs64()
+    {
+        // 64 үүр, гадна объект орно.
+        var inner = QrJson.MaxDepth - 1;
+        Assert.NotNull(QrJson.Members("{\"a\":" + new string('[', inner) + new string(']', inner) + "}"));
+        Assert.Null(QrJson.Members("{\"a\":" + new string('[', inner + 1) + new string(']', inner + 1) + "}"));
+        Assert.NotNull(QrJson.Members("{\"a\":" + string.Concat(Enumerable.Repeat("{\"b\":", inner - 1)) + "[1]" + new string('}', inner - 1) + "}"));
         Assert.Null(QrJson.Members("{\"a\":" + new string('[', 400_000) + "}"));
-        var depth = new string('[', max) + new string(']', max);
-        Assert.Equal("OK", await Code(Jws(Payload(Iat.ToString(), (Iat + 300).ToString(), ",\"ext\":" + depth))));
-        Assert.Equal(EidQrErrorCodes.JwsMalformed, await Code(Jws(Payload(Iat.ToString(), (Iat + 300).ToString(), ",\"ext\":[" + depth + "]"))));
+        var depth = new string('[', inner) + new string(']', inner);
+        Assert.Equal("OK", await Code(Jws(PayloadWith(",\"ext\":" + depth))));
+        Assert.Equal(EidQrErrorCodes.JwsMalformed, await Code(Jws(PayloadWith(",\"ext\":[" + depth + "]"))));
+        Assert.Equal(EidQrErrorCodes.HeaderInvalid, await Code(Jws(Header(P.Value.Leaf, P.Value.Ca).Replace("\"PS256\"", "[" + depth + "]", StringComparison.Ordinal), Payload())));
+    }
+
+    [Fact]
+    public async Task AcceptedClaimsAreSafeForSystemTextJson()
+    {
+        // Хүлээн авсан edge case бүрийн Claims-ийг RP-ийн код GetString / Name / GetRawText-ээр throw-гүй уншина; түүхий
+        // payload нь JsonDocument.Parse-ийн анхдагч тохиргоогоор задарна.
+        var accepted = new[]
+        {
+            Payload(),
+            PayloadWith(",\"ext\":{\"a\":1,\"a\":[{\"b\":2,\"b\":\"" + U("d83d") + U("de00") + "\"}]}"),
+            PayloadWith(",\"ext\":" + new string('[', QrJson.MaxDepth - 1) + new string(']', QrJson.MaxDepth - 1)),
+            Payload().Replace("\"Бат\"", "\"" + U("d83d") + U("de00") + char.ConvertFromUtf32(0xFFFD) + "\"", StringComparison.Ordinal),
+            "\n " + Payload() + " \t",
+        };
+        foreach (var p in accepted)
+        {
+            var r = await EidQr.VerifyAsync(Jws(p), Expect(), Trust());
+            Walk(r.Claims);
+            using var doc = System.Text.Json.JsonDocument.Parse(r.Claims.GetRawText());
+            Walk(doc.RootElement);
+        }
+
+        static void Walk(System.Text.Json.JsonElement e)
+        {
+            switch (e.ValueKind)
+            {
+                case System.Text.Json.JsonValueKind.Object:
+                    foreach (var m in e.EnumerateObject())
+                    {
+                        Assert.NotNull(m.Name);
+                        Walk(m.Value);
+                    }
+                    break;
+                case System.Text.Json.JsonValueKind.Array:
+                    foreach (var x in e.EnumerateArray())
+                    {
+                        Walk(x);
+                    }
+                    break;
+                case System.Text.Json.JsonValueKind.String:
+                    Assert.NotNull(e.GetString());
+                    break;
+            }
+        }
+    }
+
+    [Fact]
+    public async Task TrailingNewlinesAreNotAccepted()
+    {
+        // "$" нь .NET-д төгсгөлийн "\n"-ийн өмнө таардаг — \z.
+        Assert.Equal(EidQrErrorCodes.JwsMalformed, await Code(Jws(Payload()) + "\n"));
+        Assert.Equal(EidQrErrorCodes.DataInvalid, await Code(Jws(Payload().Replace("\"citizenid\"", "\"dan\\n\"", StringComparison.Ordinal))));
+        Assert.Null(EidQr.B64UrlOrNull("QQ\n"));
+        Assert.Equal(EidQrErrorCodes.FormatInvalid, Assert.Throws<EidQrException>(() => EidQr.Parse("EIDMN-QR1:" + new string('A', 42) + "\nA")).Code);
+        Assert.False(SealRegisterRules.DocId.IsMatch("6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f\n"));
+        Assert.False(SealRegisterRules.Hex64.IsMatch(new string('a', 64) + "\n"));
+        Assert.False(SealRegisterRules.Org.IsMatch("NTRMN-1\n"));
+        Assert.True(SealRegisterRules.DocId.IsMatch("6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"));
     }
 
     [Fact]
@@ -465,6 +552,14 @@ public class QrGoParityTests
         var critCa = IssueCa(RootName, CaName, p.CaKey, p.RootKey, nb, na, null, true, unknownCritical);
         Assert.Equal(EidQrErrorCodes.ChainInvalid, await Code(Jws(Header(p.Leaf, critCa), Payload())));
         Assert.Equal(EidQrErrorCodes.ChainInvalid, await Code(Jws(Header(Leaf(extra: new[] { unknownCritical }), p.Ca), Payload())));
+        // X.509 задлагчид ойлгодог боловч SDK-д handled биш critical extension (inhibitAnyPolicy, policyConstraints).
+        var inhibit = new X509Extension("2.5.29.54", new byte[] { 0x02, 0x01, 0x00 }, true);
+        Assert.Equal(EidQrErrorCodes.ChainInvalid, await Code(Jws(Header(p.Leaf, IssueCa(RootName, CaName, p.CaKey, p.RootKey, nb, na, null, true, inhibit)), Payload())));
+        var policyConstraints = new X509Extension("2.5.29.36", new byte[] { 0x30, 0x03, 0x80, 0x01, 0x00 }, true);
+        Assert.Equal(EidQrErrorCodes.ChainInvalid, await Code(Jws(Header(p.Leaf, IssueCa(RootName, CaName, p.CaKey, p.RootKey, nb, na, null, true, policyConstraints)), Payload())));
+        // CA биш завсрын гэрчилгээ.
+        var notCa = IssueCa(RootName, CaName, p.CaKey, p.RootKey, nb, na, new X509BasicConstraintsExtension(false, false, 0, true));
+        Assert.Equal(EidQrErrorCodes.ChainInvalid, await Code(Jws(Header(p.Leaf, notCa), Payload())));
         // pathLenConstraint 0 бүхий CA-ийн доор нэг завсрын CA; хязгааргүй ижил CA-тай бол амжина.
         var midName = new X500DistinguishedName("CN=TEST ONLY QR Mid");
         using var midKey = RSA.Create(2048);

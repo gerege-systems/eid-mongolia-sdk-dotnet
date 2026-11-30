@@ -142,9 +142,10 @@ public static class SealRegisterErrorCodes
 /// <summary>Хэлбэрийн дүрэм — CA <c>normalizeSealRegister</c> (pades_seal_register.go) ба <c>sealReservation</c> (org.go).</summary>
 internal static class SealRegisterRules
 {
-    public static readonly Regex DocId = new("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOptions.CultureInvariant);
-    public static readonly Regex Org = new("^NTRMN-[0-9A-Z]{1,58}$", RegexOptions.CultureInvariant);
-    public static readonly Regex Hex64 = new("^[0-9a-f]{64}$", RegexOptions.CultureInvariant);
+    // \z, not $: .NET "$" also matches before a final "\n".
+    public static readonly Regex DocId = new(@"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z", RegexOptions.CultureInvariant);
+    public static readonly Regex Org = new(@"^NTRMN-[0-9A-Z]{1,58}\z", RegexOptions.CultureInvariant);
+    public static readonly Regex Hex64 = new(@"^[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
     public const int MaxFileName = 120;
 
     /// <summary>CA <c>padesRegisterMaxCMS</c> (= PAdES placeholder).</summary>

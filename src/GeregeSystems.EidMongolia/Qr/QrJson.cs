@@ -6,19 +6,20 @@ using System.Text;
 namespace GeregeSystems.EidMongolia.Qr;
 
 /// <summary>
-/// «Миний QR»-ийн JSON уншигч — Go reference-ийн <c>verifyQR</c>-ийн яг семантик (<c>utf8.Valid</c> + encoding/json
-/// <c>jsonObject</c> / <c>jsonString</c> / <c>jsonInt</c>), SDK бүр ижил байт дээр ижил шийдвэр гаргахын тулд:
+/// «Миний QR»-ийн хатуу JSON уншигч — Go reference (<c>verifyQR</c>: <c>jsonObject</c> / <c>jsonString</c> / <c>jsonInt</c>,
+/// хатуу хувилбар) ба Swift / Kotlin-ийн хатуу задлагчтай ижил дүрэм, SDK бүр ижил байт дээр ижил шийдвэр гаргахын тулд:
 /// хатуу UTF-8; JSON хоосон зай нь зөвхөн SP, HT, CR, LF (BOM алдаа); <see cref="Members"/> — яг нэг объект, гишүүд
 /// дарааллаар, тэр түвшинд давхардсан нэргүй (escape тайлсны дараа), объектын дараа зөвхөн хоосон зай; гишүүний утгыг
-/// түүхий текстээр (RFC 8259 дүрмээр шалгасан, тайлбарлаагүй) — дотор нь давхардсан нэр алдаа биш (Go); утгын гүн ≤
-/// <see cref="MaxDepth"/> (Go maxNestingDepth), шалгагч iterative тул ямар ч оролт stack дуусгахгүй; мөрийг Go
-/// <c>unquote</c> шиг тайлна — хос үүсгээгүй surrogate escape U+FFFD болно (алдаа биш); <see cref="Int"/> — Go
-/// <c>strconv.ParseInt(raw, 10, 64)</c>. SDK-ийн бусад JSON-д хэрэглэхгүй (System.Text.Json).
+/// түүхий текстээр (RFC 8259 дүрмээр шалгасан) — дотор нь давхардсан нэр алдаа биш; массив / объектын үүр ≤
+/// <see cref="MaxDepth"/> (гадна объект орно; System.Text.Json-ийн анхдагч), шалгагч iterative тул ямар ч оролт stack
+/// дуусгахгүй; хос үүсгээгүй surrogate escape хэзээ ч хүчинтэй мөр биш — <see cref="Str"/> null буцаана,
+/// <see cref="LoneSurrogate"/> текстийн хаана ч олно (гишүүний нэрэнд U+FFFD болж, нэрийн дүрэм бүр татгалзана);
+/// <see cref="Int"/> — Go <c>strconv.ParseInt(raw, 10, 64)</c>. SDK-ийн бусад JSON-д хэрэглэхгүй (System.Text.Json).
 /// </summary>
 internal static class QrJson
 {
-    /// <summary>Go encoding/json <c>maxNestingDepth</c>.</summary>
-    internal const int MaxDepth = 10000;
+    /// <summary>Нэг баримт дахь массив / объектын үүр, гадна объект орно (System.Text.Json-ийн анхдагч, Swift / Kotlin).</summary>
+    internal const int MaxDepth = 64;
 
     private const char Replacement = '\uFFFD';
 
@@ -73,7 +74,7 @@ internal static class QrJson
                 {
                     return null;
                 }
-                var k = Unquote(s, p, e);
+                var k = Unquote(s, p, e, strict: false)!;
                 if (!seen.Add(k))
                 {
                     return null;
@@ -121,9 +122,39 @@ internal static class QrJson
         return m;
     }
 
-    /// <summary>Go <c>jsonString</c>: raw нь JSON мөр бол тайлсан утга, эс бөгөөс null (алга, null, тоо …).</summary>
+    /// <summary>Go <c>jsonString</c>: raw нь JSON мөр бол тайлсан утга, эс бөгөөс null (алга, null, тоо …, хос үүсгээгүй surrogate escape).</summary>
     internal static string? Str(string? raw) =>
-        string.IsNullOrEmpty(raw) || raw[0] != '"' ? null : Unquote(raw, 0, raw.Length);
+        string.IsNullOrEmpty(raw) || raw[0] != '"' ? null : Unquote(raw, 0, raw.Length, strict: true);
+
+    /// <summary>Шалгасан JSON текстийн аль нэг мөрөнд хос үүсгээгүй UTF-16 surrogate escape байгаа эсэх.</summary>
+    internal static bool LoneSurrogate(string s)
+    {
+        for (var i = 0; i < s.Length; i++)
+        {
+            if (s[i] != '\\')
+            {
+                continue;
+            }
+            if (s[i + 1] != 'u')
+            {
+                i++;
+                continue;
+            }
+            var r = Hex4(s, i + 2);
+            i += 5;
+            if (!char.IsSurrogate((char)r))
+            {
+                continue;
+            }
+            var r2 = i + 6 < s.Length && s[i + 1] == '\\' && s[i + 2] == 'u' ? Hex4(s, i + 3) : -1;
+            if (!char.IsHighSurrogate((char)r) || r2 < 0 || !char.IsLowSurrogate((char)r2))
+            {
+                return true;
+            }
+            i += 6;
+        }
+        return false;
+    }
 
     /// <summary>Go <c>jsonInt</c>: raw нь int64-д багтах бүхэл тооны literal бол утга, эс бөгөөс null.</summary>
     internal static long? Int(string? raw)
@@ -190,7 +221,7 @@ internal static class QrJson
         return p;
     }
 
-    /// <summary>p-ээс эхлэх нэг JSON утга (iterative; гүн ≤ <see cref="MaxDepth"/>) → түүний дараах индекс, эсвэл -1.</summary>
+    /// <summary>p-ээс эхлэх гишүүний нэг утга (iterative; гадна объектын доор ≤ <see cref="MaxDepth"/> − 1 үүр) → түүний дараах индекс, эсвэл -1.</summary>
     internal static int SkipValue(string s, int p)
     {
         var n = s.Length;
@@ -206,7 +237,7 @@ internal static class QrJson
             var c = s[p];
             if (c is '{' or '[')
             {
-                if (depth == MaxDepth)
+                if (depth == MaxDepth - 1)
                 {
                     return -1;
                 }
@@ -422,10 +453,9 @@ internal static class QrJson
     }
 
     /// <summary>
-    /// Шалгасан s[a, b) мөрийн literal-ийн Go <c>unquote</c>: escape тайлна; <c>\uXXXX</c> surrogate нь шууд дараагийн
-    /// <c>\uXXXX</c>-тэй зөв хос үүсгэвэл л хадгалагдана, эс бөгөөс U+FFFD.
+    /// Шалгасан s[a, b) мөрийн literal-ийг тайлна; хос үүсгээгүй surrogate escape → strict бол null, эс бөгөөс U+FFFD.
     /// </summary>
-    private static string Unquote(string s, int a, int b)
+    private static string? Unquote(string s, int a, int b, bool strict)
     {
         var end = b - 1; // хаалтын хашилт
         var sb = new StringBuilder(end - a);
@@ -458,6 +488,10 @@ internal static class QrJson
                 }
                 else
                 {
+                    if (strict)
+                    {
+                        return null;
+                    }
                     sb.Append(Replacement);
                 }
                 continue;

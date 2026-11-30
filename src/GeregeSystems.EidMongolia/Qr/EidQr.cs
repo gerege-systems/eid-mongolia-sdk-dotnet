@@ -64,9 +64,10 @@ public static class EidQr
     /// <summary>Анхдагч цуцлалт (<see cref="QrTrust.Revocation"/> null): хуваалцсан, «good»-ийг кэшлэдэг шалгагч.</summary>
     private static readonly Lazy<OcspRevocationChecker> DefaultOcsp = new(() => new OcspRevocationChecker());
 
-    private static readonly Regex TokenRe = new("^[A-Za-z0-9_-]{43}$", RegexOptions.CultureInvariant);
-    private static readonly Regex SegRe = new("^[A-Za-z0-9_-]+$", RegexOptions.CultureInvariant);
-    private static readonly Regex SourceRe = new("^[a-z0-9_-]{1,32}$", RegexOptions.CultureInvariant);
+    // \z, not $: .NET "$" also matches before a final "\n".
+    private static readonly Regex TokenRe = new(@"^[A-Za-z0-9_-]{43}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex SegRe = new(@"^[A-Za-z0-9_-]+\z", RegexOptions.CultureInvariant);
+    private static readonly Regex SourceRe = new(@"^[a-z0-9_-]{1,32}\z", RegexOptions.CultureInvariant);
     private static readonly char[] AsciiWs = { ' ', '\t', '\n', '\r', '\f', '\v' };
 
     /// <summary>
@@ -189,11 +190,17 @@ public static class EidQr
             var subject = leafP.Subject;
             var etsi = subject.SerialNumber;
             var (iat, data, source, photo) = CheckClaims(members, expect, etsi, now);
-            // Claims (нийтийн JsonElement): Go-ийн дүрмээр шалгасан байтыг (гүн ≤ 10000) System.Text.Json-оор.
+            // Хатуу JSON: хос үүсгээгүй surrogate escape хаана ч үгүй — уншсан claim-ууд аль хэдийн татгалзсан (CLAIMS / DATA);
+            // энэ нь үл мэдэх claim-ийг барина — Claims-ийн GetString / JsonProperty.Name хэзээ ч throw хийхгүй.
+            if (QrJson.LoneSurrogate(ps))
+            {
+                throw Err(EidQrErrorCodes.JwsMalformed, "payload-д хос үүсгээгүй surrogate escape");
+            }
+            // Claims (нийтийн JsonElement): шалгасан байтыг (гүн ≤ 64 = анхдагч MaxDepth) System.Text.Json-оор.
             JsonElement claims;
             try
             {
-                using var doc = JsonDocument.Parse(pb, new JsonDocumentOptions { MaxDepth = QrJson.MaxDepth + 2 });
+                using var doc = JsonDocument.Parse(pb);
                 claims = doc.RootElement.Clone();
             }
             catch (JsonException)
@@ -904,7 +911,7 @@ public static class EidQr
         int n = 0;
         foreach (var r in k.EnumerateRunes())
         {
-            if (r.Value <= 0x1F || (r.Value >= 0x7F && r.Value <= 0x9F)) return false;
+            if (r.Value <= 0x1F || (r.Value >= 0x7F && r.Value <= 0x9F) || r.Value == 0xFFFD) return false; // CA checkMyQRKey
             n++;
         }
         return n >= 1 && n <= MaxKeyChars;
