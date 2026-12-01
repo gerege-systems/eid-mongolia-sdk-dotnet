@@ -71,6 +71,7 @@ internal static class Structure
         }
         if (s.BigSize || s.Sections > MaxXrefSections || s.XrefEntries > MaxXrefSize) throw new PdfStructureException();
         CheckObjStmGraph(doc);
+        CheckObjStmIds(doc);
     }
 
     private enum Tok
@@ -682,6 +683,251 @@ internal static class Structure
             case PdfArray a:
                 foreach (var x in a) WalkRefs(x, depth + 1, fn);
                 break;
+        }
+    }
+
+    /// <summary>
+    /// Go checkObjStmIDs (PRECHECKS #2b): every reader must find the same object-stream member. <see cref="PdfDocument"/>
+    /// (a port of the Go library) takes the FIRST header pair whose uint32 id equals the object number; the validator
+    /// (Validation/PdfObj.cs) and the native SDKs take the pair at the xref entry's index. Fail-closed for every object stream
+    /// named by an entry of the effective xref, when an integer header id is negative, ≥ 2^21 or not an int64, appears
+    /// twice, or an xref entry (object n, this container, index k) has no header pair k or pair k's id ≠ n. Members no xref
+    /// entry names are tolerated unless they break the id rules. The header is read like the Go library
+    /// (<see cref="HeaderLex"/>); a container the reader cannot read (not a /Type /ObjStm stream, undecodable, &gt; 32 MiB
+    /// decoded) fails every lookup in every reader and is skipped. After this check the reader's first-id-match lookup and
+    /// the index lookup agree for every object the xref places in an object stream: pair k is the only pair with id n, and
+    /// ids &lt; 2^21 survive the uint32 conversion unchanged.
+    /// </summary>
+    private static void CheckObjStmIds(byte[] doc)
+    {
+        PdfDocument r;
+        try
+        {
+            r = PdfDocument.Open(doc);
+        }
+        catch (Exception e) when (Prechecks.IsParseError(e))
+        {
+            return;
+        }
+        // An encrypted document's object streams are ciphertext to this reader (it does not decrypt; the Go library does
+        // and checks the plaintext header). Every operation rejects such a document as PDF_ENCRYPTED by the same test
+        // (Prechecks.Encrypted), so its headers are not read here.
+        try
+        {
+            if (!r.Trailer.Key("Encrypt").IsNull) return;
+        }
+        catch (Exception e) when (Prechecks.IsParseError(e))
+        {
+        }
+        var xr = r.Xref;
+        var members = new Dictionary<ObjPtr, List<(uint Id, long Index)>>();
+        var order = new List<ObjPtr>();
+        foreach (var e in xr)
+        {
+            if (!e.InStream) continue;
+            if (!members.TryGetValue(e.Stream, out var m))
+            {
+                members[e.Stream] = m = new List<(uint Id, long Index)>();
+                order.Add(e.Stream);
+            }
+            m.Add((e.Ptr.Id, e.Offset));
+        }
+        foreach (var c in order)
+        {
+            if (c.Id >= (uint)xr.Count || xr[(int)c.Id].Ptr != c) continue;
+            var ids = ObjStmHeaderIds(r, c);
+            if (ids is null) continue;
+            foreach (var (id, k) in members[c])
+                if (k < 0 || k >= ids.Count || ids[(int)k] != id) throw new PdfStructureException();
+        }
+    }
+
+    /// <summary>Go objStmHeaderIDs: the ids of container c's header pairs as the library reads them (non-integer → 0); null = unreadable.</summary>
+    private static List<long>? ObjStmHeaderIds(PdfDocument r, ObjPtr c)
+    {
+        byte[] data;
+        long n;
+        try
+        {
+            var v = r.Resolve(c, c);
+            if (v.Data is not PdfStream s || v.Key("Type").Name != "ObjStm") return null;
+            n = v.Key("N").Int64;
+            data = r.StreamBytes(v, s, structural: true);
+        }
+        catch (Exception e) when (Prechecks.IsParseError(e))
+        {
+            return null;
+        }
+        if (data.Length > MaxObjStmBytes) return null;
+        var h = new HeaderLex(data);
+        var ids = new List<long>();
+        var seen = new HashSet<long>();
+        for (long i = 0; i < n; i++)
+        {
+            var tok = h.Token();
+            if (tok is null) break;
+            long id = 0;
+            if (IsIntegerToken(tok))
+            {
+                if (!ParseInt(tok, out var v) || v < 0 || v >= MaxXrefSize || !seen.Add(v)) throw new PdfStructureException();
+                id = v;
+            }
+            if (h.Token() is null) break; // end of data or a token the library rejects: this pair is never matched
+            ids.Add(id);
+        }
+        return ids;
+    }
+
+    /// <summary>Go library isInteger: optional sign, one or more digits.</summary>
+    private static bool IsIntegerToken(string s)
+    {
+        int i = s.Length > 0 && (s[0] == '+' || s[0] == '-') ? 1 : 0;
+        if (i == s.Length) return false;
+        for (int k = i; k < s.Length; k++)
+            if (s[k] < '0' || s[k] > '9') return false;
+        return true;
+    }
+
+    /// <summary>
+    /// Go headerLex — the library's readToken as an object-stream header reads it: a keyword / number is returned as its
+    /// text; a delimiter token ([ ] { } &lt;&lt; &gt;&gt;), a string or a name is consumed and returned as "" (not an integer → 0).
+    /// null at the end of data or at a token the library rejects (a lone ")" or "&gt;", an unterminated or malformed string,
+    /// a malformed # escape in a name).
+    /// </summary>
+    private sealed class HeaderLex
+    {
+        private readonly byte[] _b;
+        private int _pos;
+
+        public HeaderLex(byte[] b) => _b = b;
+
+        public string? Token()
+        {
+            var b = _b;
+            while (_pos < b.Length)
+            {
+                if (Lexer.IsSpace(b[_pos]))
+                {
+                    _pos++;
+                }
+                else if (b[_pos] == '%')
+                {
+                    while (_pos < b.Length && b[_pos] != '\r' && b[_pos] != '\n') _pos++;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            if (_pos >= b.Length) return null;
+            byte c = b[_pos];
+            byte next = _pos + 1 < b.Length ? b[_pos + 1] : (byte)0;
+            switch (c)
+            {
+                case (byte)'[' or (byte)']' or (byte)'{' or (byte)'}':
+                    _pos++;
+                    return "";
+                case (byte)'<' or (byte)'>' when next == c:
+                    _pos += 2;
+                    return "";
+                case (byte)'<':
+                    _pos++;
+                    return HexString() ? "" : null;
+                case (byte)'(':
+                    _pos++;
+                    return LiteralString() ? "" : null;
+                case (byte)'/':
+                    _pos++;
+                    return Name() ? "" : null;
+                case (byte)')' or (byte)'>':
+                    return null;
+            }
+            int s = _pos;
+            while (_pos < b.Length && !Lexer.IsSpace(b[_pos]) && !Lexer.IsDelim(b[_pos])) _pos++;
+            return Latin1.FromBytes(b.AsSpan(s, _pos - s));
+        }
+
+        private static bool IsHex(byte x) => x is >= (byte)'0' and <= (byte)'9' or >= (byte)'a' and <= (byte)'f' or >= (byte)'A' and <= (byte)'F';
+
+        /// <summary>After "&lt;": digit pairs (whitespace anywhere) up to "&gt;"; a non-hex byte or the end of data fails.</summary>
+        private bool HexString()
+        {
+            while (true)
+            {
+                if (!NextNonSpace(out var c)) return false;
+                if (c == '>') return true;
+                if (!NextNonSpace(out var c2) || !IsHex(c) || !IsHex(c2)) return false;
+            }
+        }
+
+        private bool NextNonSpace(out byte c)
+        {
+            while (_pos < _b.Length && Lexer.IsSpace(_b[_pos])) _pos++;
+            if (_pos >= _b.Length)
+            {
+                c = 0;
+                return false;
+            }
+            c = _b[_pos++];
+            return true;
+        }
+
+        /// <summary>After "(": balanced parentheses; escapes n r b t f ( ) \\ EOL and octal ≤ 255 (any other escape fails); the end of data fails.</summary>
+        private bool LiteralString()
+        {
+            var b = _b;
+            for (int depth = 1; _pos < b.Length;)
+            {
+                byte c = b[_pos++];
+                if (c == '(')
+                {
+                    depth++;
+                }
+                else if (c == ')')
+                {
+                    if (--depth == 0) return true;
+                }
+                else if (c == '\\')
+                {
+                    if (_pos >= b.Length) return false;
+                    byte e = b[_pos++];
+                    if (e is (byte)'n' or (byte)'r' or (byte)'b' or (byte)'t' or (byte)'f' or (byte)'(' or (byte)')' or (byte)'\\' or (byte)'\n') continue;
+                    if (e == '\r')
+                    {
+                        if (_pos < b.Length && b[_pos] == '\n') _pos++;
+                    }
+                    else if (e is >= (byte)'0' and <= (byte)'7')
+                    {
+                        int x = e - '0';
+                        for (int k = 0; k < 2 && _pos < b.Length && b[_pos] is >= (byte)'0' and <= (byte)'7'; k++) x = x * 8 + (b[_pos++] - '0');
+                        if (x > 255) return false;
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>After "/": regular bytes up to a delimiter or whitespace; "#" must be followed by two hex digits.</summary>
+        private bool Name()
+        {
+            var b = _b;
+            while (_pos < b.Length && !Lexer.IsSpace(b[_pos]) && !Lexer.IsDelim(b[_pos]))
+            {
+                if (b[_pos] == '#')
+                {
+                    if (_pos + 2 >= b.Length || !IsHex(b[_pos + 1]) || !IsHex(b[_pos + 2])) return false;
+                    _pos += 3;
+                }
+                else
+                {
+                    _pos++;
+                }
+            }
+            return true;
         }
     }
 }
