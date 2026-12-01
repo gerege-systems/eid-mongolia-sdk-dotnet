@@ -31,9 +31,9 @@ wire、登录后端）。
 从 [nuget.org](https://www.nuget.org/profiles/geregecore)：
 
 ```bash
-dotnet add package GeregeSystems.EidMongolia --version 0.18.1             # RP SDK
-dotnet add package GeregeSystems.EidMongolia.AspNetCore --version 0.18.1  # 用于 ASP.NET Core（会带上 core）
-dotnet add package GeregeSystems.EidMongolia.Pades --version 0.18.1       # 客户端 PAdES（会带上 core）
+dotnet add package GeregeSystems.EidMongolia --version 0.18.2             # RP SDK
+dotnet add package GeregeSystems.EidMongolia.AspNetCore --version 0.18.2  # 用于 ASP.NET Core（会带上 core）
+dotnet add package GeregeSystems.EidMongolia.Pades --version 0.18.2       # 客户端 PAdES（会带上 core）
 ```
 
 每个版本的 `.nupkg`（+ `.snupkg` 符号包）也可在 [GitHub Releases](https://github.com/gerege-systems/eid-mongolia-sdk-dotnet/releases) 获取。
@@ -571,7 +571,7 @@ string json = rep.ToJson();
 
 ## 与 Go / TS 的功能对比
 
-| 功能 | .NET 0.18.1 | Go | TS |
+| 功能 | .NET 0.18.2 | Go | TS |
 |---|---|---|---|
 | Client、错误、路由表、discovery | ✓ | ✓ | ✓ |
 | 认证：push、device link（QR / Web2App / App2App）、QR ticker | ✓ | ✓ | ✓ |
