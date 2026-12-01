@@ -225,8 +225,11 @@ internal sealed class PdfDocument
 
     private void ReadXrefTable(Lexer b)
     {
-        var table = new List<XrefEntry>();
-        ReadXrefTableData(b, table);
+        // Мөрүүдийг сийрэг цуглуулна: дэд хэсгийн эхлэл (жишээ нь «8000000 1») нь хүснэгтийг 2^23 мөр хүртэл (~256 MiB)
+        // өсгөдөг байсан — 50 байтын оролтоор их санах ой. Эцсийн хүснэгт нь trailer-ийн /Size-аар тасарсан Go-ийн хүснэгттэй ижил.
+        var table = new Dictionary<int, XrefEntry>();
+        int count = 0;
+        ReadXrefTableData(b, table, ref count);
         if (b.ReadObject() is not PdfDict trailer)
             throw new PdfFormatException("malformed PDF: xref table not followed by trailer dictionary");
 
@@ -240,7 +243,7 @@ internal sealed class PdfDocument
             var pb = new Lexer(_f, (int)off, _f.Length);
             if (pb.ReadToken() is not PdfKeyword { Value: "xref" })
                 throw new PdfFormatException("malformed PDF: xref Prev does not point to xref");
-            ReadXrefTableData(pb, table);
+            ReadXrefTableData(pb, table, ref count);
             if (pb.ReadObject() is not PdfDict pt)
                 throw new PdfFormatException("malformed PDF: xref Prev table not followed by trailer dictionary");
             prevoff = pt.GetValueOrDefault("Prev");
@@ -248,15 +251,19 @@ internal sealed class PdfDocument
 
         if (trailer.GetValueOrDefault("Size") is not long size)
             throw new PdfFormatException("malformed PDF: trailer missing /Size entry");
-        if (size >= 0 && size < table.Count) table.RemoveRange((int)size, table.Count - (int)size);
+        // Go: table[:size] — сөрөг /Size дээр panic (PDF_INVALID).
+        if (size < 0) throw new PdfFormatException("malformed PDF: negative trailer /Size");
+        int n = (int)Math.Min(size, count);
+        var list = new List<XrefEntry>(n);
+        for (int i = 0; i < n; i++) list.Add(table.TryGetValue(i, out var e) ? e : default);
 
         XrefType = "table";
-        _xref = table;
+        _xref = list;
         _trailer = trailer;
         _trailerPtr = default;
     }
 
-    private static void ReadXrefTableData(Lexer b, List<XrefEntry> table)
+    private static void ReadXrefTableData(Lexer b, Dictionary<int, XrefEntry> table, ref int count)
     {
         while (true)
         {
@@ -275,8 +282,8 @@ internal sealed class PdfDocument
                 long xl = start + i;
                 if (xl < 0 || xl > 1 << 23) throw new PdfFormatException("xref index out of range");
                 int x = (int)xl;
-                while (table.Count <= x) table.Add(default);
-                if (alloc.Value == "n" && table[x].Offset == 0)
+                count = Math.Max(count, x + 1);
+                if (alloc.Value == "n" && (!table.TryGetValue(x, out var cur) || cur.Offset == 0))
                     table[x] = new XrefEntry(new ObjPtr((uint)x, (ushort)gen), false, default, off);
             }
         }
@@ -405,7 +412,8 @@ internal sealed class PdfDocument
             while ((n = zs.Read(buf, 0, buf.Length)) > 0)
             {
                 ms.Write(buf, 0, n);
-                if (ms.Length > MaxInflate || ms.Length > _inflateLeft) throw new PdfFormatException("zlib: output over limit");
+                if (ms.Length > MaxInflate) throw new PdfFormatException("zlib: output over limit");
+                if (ms.Length > _inflateLeft) throw new PdfWorkLimitException("zlib: document inflate budget exceeded");
             }
             inflated = ms.ToArray();
             _inflateLeft -= inflated.Length;

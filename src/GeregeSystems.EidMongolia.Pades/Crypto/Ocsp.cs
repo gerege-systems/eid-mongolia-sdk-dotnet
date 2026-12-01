@@ -3,6 +3,7 @@ using System.Formats.Asn1;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using GeregeSystems.EidMongolia.Pades.Validation;
 
 namespace GeregeSystems.EidMongolia.Pades.Crypto;
 
@@ -18,6 +19,9 @@ internal sealed class OcspResponse
     public OcspStatus Status { get; init; }
     public DateTimeOffset ThisUpdate { get; init; }
     public DateTimeOffset? NextUpdate { get; init; }
+
+    /// <summary>ResponseData.producedAt.</summary>
+    public DateTimeOffset ProducedAt { get; init; }
 
     /// <summary>Delegated responder-ийн гэрчилгээ (certs[0]); байхгүй бол null.</summary>
     public X509Certificate2? Certificate { get; init; }
@@ -64,7 +68,7 @@ internal static class Ocsp
         var tbs = new AsnReader(tbsRaw, AsnEncodingRules.DER).ReadSequence();
         if (tbs.PeekTag().HasSameClassAndValue(new Asn1Tag(TagClass.ContextSpecific, 0))) tbs.ReadEncodedValue(); // version
         tbs.ReadEncodedValue(); // responderID
-        tbs.ReadGeneralizedTime(); // producedAt
+        var producedAt = tbs.ReadGeneralizedTime();
         var responses = tbs.ReadSequence();
         OcspResponse? match = null;
         var serial = Cms.Serial(cert);
@@ -88,7 +92,14 @@ internal static class Ocsp
             if (single.HasData && single.PeekTag().HasSameClassAndValue(new Asn1Tag(TagClass.ContextSpecific, 0)))
                 next = single.ReadSequence(new Asn1Tag(TagClass.ContextSpecific, 0)).ReadGeneralizedTime();
             if (match is null && sn == serial)
-                match = new OcspResponse { Status = st, ThisUpdate = thisUpdate, NextUpdate = next, Certificate = responder };
+                match = new OcspResponse
+                {
+                    Status = st,
+                    ThisUpdate = thisUpdate,
+                    NextUpdate = next,
+                    ProducedAt = producedAt,
+                    Certificate = responder,
+                };
         }
         if (match is null) throw new FormatException("ocsp: no response matching the supplied certificate");
 
@@ -105,7 +116,20 @@ internal static class Ocsp
         return match;
     }
 
-    /// <summary>Хариуг олгогч өөрөө, эсвэл OCSPSigning EKU-тэй responder зурсан.</summary>
-    public static bool ResponderOk(OcspResponse r, X509Certificate2 issuer) =>
-        r.Certificate is null || X509Util.Equal(r.Certificate, issuer) || X509Util.HasEku(r.Certificate, X509Util.OidKpOcspSigning);
+    /// <summary>
+    /// Хариуг олгогч өөрөө, эсвэл олгогчийн delegated responder (олгогчийн гаргасан, id-kp-OCSPSigning, id-pkix-ocsp-nocheck,
+    /// producedAt-д хүчинтэй) зурсан — Go responderOK = validate.OCSPResponderOK (<see cref="ValRevocation.ResponderOk(ValCert?, GoTime, ValCert)"/>).
+    /// </summary>
+    public static bool ResponderOk(OcspResponse r, X509Certificate2 issuer)
+    {
+        if (r.Certificate is null || X509Util.Equal(r.Certificate, issuer)) return true;
+        try
+        {
+            return ValRevocation.ResponderOk(ValCert.Parse(r.Certificate.RawData), GoTime.FromDateTimeOffset(r.ProducedAt), ValCert.Parse(issuer.RawData));
+        }
+        catch (ValCertException)
+        {
+            return false;
+        }
+    }
 }

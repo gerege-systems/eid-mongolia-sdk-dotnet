@@ -31,28 +31,6 @@ internal static class Revocation
     }
 
     /// <summary>
-    /// Go validate.CRLFor — CRL нь cert-ийн олгогчийнх: нэр = cert.Issuer = issuer.Subject (түүхий байт), AKI (хоёуланд байвал)
-    /// = issuer-ийн SKI, гарын үсэг issuer-ийн түлхүүрээр.
-    /// </summary>
-    public static bool CrlFor(Crl crl, X509Certificate2 cert, X509Certificate2 issuer)
-    {
-        if (!crl.RawIssuer.AsSpan().SequenceEqual(cert.IssuerName.RawData) || !crl.RawIssuer.AsSpan().SequenceEqual(issuer.SubjectName.RawData))
-            return false;
-        var ski = SubjectKeyId(issuer);
-        if (crl.AuthorityKeyId.Length > 0 && ski.Length > 0 && !crl.AuthorityKeyId.AsSpan().SequenceEqual(ski)) return false;
-        return X509Util.CheckCrlSignatureFrom(crl.Der, issuer);
-    }
-
-    /// <summary>Go validate.CRLListed — cert-ийн serial CRL-д байгаа эсэх.</summary>
-    public static bool CrlListed(Crl crl, X509Certificate2 cert)
-    {
-        var serial = Cms.Serial(cert);
-        foreach (var s in crl.Revoked)
-            if (s == serial) return true;
-        return false;
-    }
-
-    /// <summary>
     /// Go validate.OCSPCertIDMatches — OCSP хариуны cert-ийн serial-тэй SingleResponse БҮР нь issuer-ийн CertID-тэй
     /// (issuerNameHash = H(issuer subject), issuerKeyHash = H(issuer subjectPublicKey); SHA-1/256/384/512) бөгөөд дор хаяж
     /// нэг нь байна. Зөвхөн serial-аар сонговол өөр олгогчийн ижил serial-ийн хариу энэ гэрчилгээнд тооцогдоно.
@@ -104,14 +82,6 @@ internal static class Revocation
         "2.16.840.1.101.3.4.2.3" => SHA512.HashData,
         _ => null,
     };
-
-    private static byte[] SubjectKeyId(X509Certificate2 c)
-    {
-        foreach (var e in c.Extensions)
-            if (e is X509SubjectKeyIdentifierExtension ski)
-                return ski.SubjectKeyIdentifierBytes.ToArray();
-        return Array.Empty<byte>();
-    }
 
     /// <summary>Алдааны текстэд гэрчилгээг нэрээр (CN = иргэний овог нэр, PII) биш serial-аар заана (Go certRef).</summary>
     public static string CertRef(X509Certificate2 c)

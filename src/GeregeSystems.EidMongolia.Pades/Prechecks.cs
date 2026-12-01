@@ -306,6 +306,9 @@ internal static class Prechecks
         // /Filter: алга эсвэл ШУУД null л; шууд бус лавлагааны утга нь заасан объектын ptr-тэй, шууд утга нь stream-ийнхтэй.
         var f = n.Key("Filter");
         if (!f.IsNull || f.Ptr != n.Ptr) return ("", end);
+        // /Length ба /DecodeParms нь object stream руу, /DecodeParms-д лавлагаа / predictor, эсвэл /Length том энгийн объект бол
+        // уншихгүй — ганц widget-тэй нэр дэвшигчийн stream уншигдахгүй байгаатай адил алдаа (PDF_INVALID; Go v0.33.0 StreamGuard).
+        if (new StreamGuard(r).Unsafe(n)) throw new PdfFormatException("stamp stream header cannot be read safely");
         _ = n.Key("DecodeParms");
         var raw = n.RawStreamBytes();
         var head = Latin1.FromBytes(raw[..Math.Min(raw.Length, StampMarkerMax)]);

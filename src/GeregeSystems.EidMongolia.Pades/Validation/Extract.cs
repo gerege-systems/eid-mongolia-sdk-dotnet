@@ -42,7 +42,7 @@ internal sealed class RawDss
     private List<ValCrl?>? _crls;
     private readonly Dictionary<(int, string, string), ValOcspResp?> _plain = new();
     private readonly Dictionary<(int, string, string), ValOcspResp?> _for = new();
-    private readonly Dictionary<(int, string, string), bool> _crlFor = new();
+    private readonly Dictionary<(int, string, string), CrlScope> _crlScope = new();
 
     public ValCrl? Crl(int i)
     {
@@ -78,15 +78,15 @@ internal sealed class RawDss
         return r;
     }
 
-    /// <summary>ValRevocation.CrlFor-ийн кэштэй хувилбар (задрахгүй CRL — false).</summary>
-    public bool CrlFor(int i, ValCert cert, ValCert issuer)
+    /// <summary>ValRevocation.CrlScopeOf-ийн кэштэй хувилбар (Go RawDSS.CRLScope; задрахгүй CRL — OutOfScope).</summary>
+    public CrlScope ScopeOf(int i, ValCert cert, ValCert issuer)
     {
         var key = (i, cert.Id, issuer.Id);
-        if (_crlFor.TryGetValue(key, out var hit)) return hit;
+        if (_crlScope.TryGetValue(key, out var hit)) return hit;
         var crl = Crl(i);
-        bool ok = crl is not null && ValRevocation.CrlFor(crl, cert, issuer);
-        _crlFor[key] = ok;
-        return ok;
+        var sc = crl is null ? CrlScope.OutOfScope : ValRevocation.CrlScopeOf(crl, cert, issuer);
+        _crlScope[key] = sc;
+        return sc;
     }
 }
 
@@ -221,7 +221,7 @@ internal static class Extract
             }
             if (sigs.Count == 0) throw new ExtractException("no_signature");
             foreach (var s in sigs) s.Visible = visible.TryGetValue((uint)s.ObjNum, out var v) && v;
-            dss = ExtractDss(rdr.Trailer.Key("Root").Key("DSS"), doc.Length);
+            dss = ExtractDss(rdr.Trailer.Key("Root").Key("DSS"), doc.Length, new StreamGuard(rdr));
         }
         catch (ExtractException)
         {
@@ -950,10 +950,13 @@ internal static class Extract
     private static int Num(string s, int at, int n) => int.Parse(s.AsSpan(at, n), NumberStyles.None, CultureInfo.InvariantCulture);
 
     /// <summary>/DSS-ийн /Certs /OCSPs /CRLs stream-уудыг тайлж уншина; задрахгүй / хязгаар хэтэрсэнийг алгасна.</summary>
-    private static RawDss? ExtractDss(PdfValue dss, int docLen)
+    private static RawDss? ExtractDss(PdfValue dss, int docLen, StreamGuard guard)
     {
         if (dss.Kind != PdfKind.Dict) return null;
         // Нэг объектыг олон удаа заасныг нэг удаа (тайлалт, OCSP/CRL шалгалтыг давтахгүй); нийт тайлсан байт ≤ MaxDssTotal.
+        // Толгойн /Length /Filter /DecodeParms нь object stream руу заасан, /Filter /DecodeParms-д лавлагаатай, predictor-тэй, эсвэл
+        // том шууд бус /Length-тэй stream-ийг уншихгүй — нотолгоо алга (Go v0.33.0 pdfwork.StreamGuard; дүгнэлт
+        // revocation_unavailable / LTV дутуу болж болох ч баримт PDF_INVALID болохгүй).
         long total = 0;
         List<byte[]> Read(string key)
         {
@@ -963,7 +966,7 @@ internal static class Extract
             for (int i = 0; i < arr.Len && i < MaxDssItems; i++)
             {
                 var e = arr.Index(i);
-                if (e.Kind != PdfKind.Stream || (e.Ptr != default && !seen.Add(e.Ptr))) continue;
+                if (e.Kind != PdfKind.Stream || guard.Unsafe(e) || (e.Ptr != default && !seen.Add(e.Ptr))) continue;
                 var b = StreamData(e, docLen);
                 if (b is null || b.Length > MaxDssStream || total + b.Length > MaxDssTotal) continue;
                 total += b.Length;

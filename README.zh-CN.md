@@ -387,7 +387,7 @@ string body = JsonSerializer.Serialize(reg);
 
 | `Code` | 代码 | 含义 |
 |---|---|---|
-| `PdfInvalid` | `PDF_INVALID` | PDF 无法解析；结构过深（嵌套 > 256）或存在 ObjStm 循环、`/Extends` > 64、`/Size` > 2^21、xref 段 > 128、xref 流 `/W` `/Index` 限制、ObjStm 工作量 > 1 GiB（PRECHECKS #2a/#2b） |
+| `PdfInvalid` | `PDF_INVALID` | PDF 无法解析；结构过深（嵌套 > 256）或存在 ObjStm 循环、`/Extends` > 64、`/Size` > 2^21、xref 段 > 128、xref 流 `/W` `/Index` 限制、对象流工作量限制、对象流 `/Extends`、预测器 `/Columns` 越界（PRECHECKS #2a/#2b） |
 | `PdfEncrypted` | `PDF_ENCRYPTED` | PDF 已加密 |
 | `PdfLocked` | `PDF_LOCKED` | DocMDP P=1——禁止修改 |
 | `PdfTooLarge` | `PDF_TOO_LARGE` | 超过 9.75 MiB（输入）/ 10 MiB（输出） |
@@ -444,7 +444,8 @@ var prepared = EidPades.Prepare(pdf, opts with
 
 Prepare 的检查顺序与 Go 参考实现的 `pades/PRECHECKS.md` 一致（#2a/#2b 结构，#4 `/Encrypt` 引用
 或直接字典）。`CompleteAsync` 中的 OCSP 必须带有证书的 CertID（颁发者名称/密钥哈希 + 序列号），CRL 必须是
-颁发者的（名称、AKI = SKI、签名），且两者都必须是新鲜的（thisUpdate ≤ 当前 + 5 分钟；若没有 nextUpdate，则
+颁发者的（名称、AKI = SKI、签名）并覆盖该证书（RFC 5280 §6.3.3，见「验证 PDF」），委托 OCSP 响应者须由颁发者签发、带
+`id-kp-OCSPSigning` 与 `id-pkix-ocsp-nocheck` 且在 producedAt 有效，且两者都必须是新鲜的（thisUpdate ≤ 当前 + 5 分钟；若没有 nextUpdate，则
 thisUpdate ≥ 当前 − 24 小时）。
 
 **吊销信息来源的顺序（按证书角色，而非按主机名）：**
@@ -555,18 +556,29 @@ string json = rep.ToJson();
   签名扩展）时显示。
 - 吊销（eID 04/05 签发的证书）：在线——AIA OCSP，否则 CDP CRL（签发者签名、CertID）；无响应或 `Offline` 时使用文档 DSS 中的
   OCSP/CRL；证据须在验证时间是新鲜的（PAdES LTV 的 24 小时规则，与 RP OCSP 检查器的 48 小时规则分开）。都没有时为
-  `revocation_unavailable`（indeterminate）。
+  `revocation_unavailable`（indeterminate）。在线 OCSP 返回 `unknown` 视为无响应（下一个 URL，然后 CRL，然后 DSS）；任何来源的
+  `revoked` 优先。
+- CRL 范围、OCSP 响应者、TSA（语料 v16，Go v0.33.0）：CRL 只有覆盖该证书时才计入（RFC 5280 §6.3.3）——颁发者有 `cRLSign`；
+  遵守 Issuing Distribution Point 的仅用户/仅 CA/仅属性范围，distributionPoint 名称须与证书的 CDP 匹配，间接 CRL 及含未知关键
+  （CRL 或条目）扩展的 CRL 不使用；delta CRL、`onlySomeReasons` 及按原因限制的分发点只能给出 `revoked`，从不给出 `good`。委托 OCSP
+  响应者须由证书颁发者签发、带 `id-kp-OCSPSigning` 与 `id-pkix-ocsp-nocheck`，且在 producedAt 有效。时间戳的 TSA 证书在 genTime
+  以相同来源检查（任何颁发者）：在 genTime 之后以 affiliationChanged / superseded / cessationOfOperation 吊销 → 时间戳仍可信；
+  在 genTime 或之前、或其他原因 → `timestamp_invalid`（签名按验证时间判断）；无法确定 → `revocation_unavailable`。`/Length` /
+  `/Filter` / `/DecodeParms` 指向对象流、`/Filter` / `/DecodeParms` 含引用、使用预测器、或间接 `/Length` 对象大于 4 KiB 的 DSS 流
+  不读取（视为无证据）；同一规则使 `Prepare` 拒绝此类印章流，`CompleteAsync` 不按内容识别此类旧 DSS 流。
 - 错误（`EidPadesException.RawCode`）：`PDF_TOO_LARGE`（> 10 MiB）、`PDF_INVALID`、`PDF_ENCRYPTED`（/Encrypt——即使密码为空）、
   `PDF_NO_SIGNATURE`、`PDF_TOO_MANY_SIGNATURES`（> 16）、`REQUEST_INVALID`（Roots/Intermediates/Issuers 无法解析）。
 - 针对攻击者可控 PDF 的限制（与 Go/TS 相同——超出时为 `PDF_INVALID`）：解析前的结构检查——嵌套 ≤ 256；xref 段 ≤ 128
   （超过 128 次增量更新的文档为 `PDF_INVALID`）；xref 流的每个 `/W` 项为 0…8 且行宽 > 0，`/Index` 的 start + count ≤ 2^21，
-  所有 xref 流的行数合计 ≤ 2^21；xref 流与对象流只允许单个过滤器；解压后的 xref 流 + 对象流合计 ≤ 32 MiB；对象流成员查找工作量
-  （头部条目数 × 解压长度之和）≤ 1 GiB（成员极多的对象流为 `PDF_INVALID`）。签名：每个 CMS 或时间戳令牌 ≤ 32 个证书，
+  所有 xref 流的行数合计 ≤ 2^21；xref 流与对象流只允许单个过滤器；解压后的 xref 流 + 对象流合计 ≤ 32 MiB；对象流成员查找工作量：
+  Σ 头部条目数² ≤ 2^25（单个对象流 ≤ 5 792 个成员），Σ（找到每个成员需解压的字节 + 32 × 压缩字节）≤ 2^33，Σ 条目数 × max（解压、
+  压缩长度）≤ 2^30；xref 所指的 `/Type /ObjStm` 流不得有 `/Extends`；任何流的 `/DecodeParms` `/Columns` 须为 1…2^20 的直接整数（xref
+  流 1…64），`/Predictor`、`/Columns` 及 `/DecodeParms` 数组元素不得为引用。签名：每个 CMS 或时间戳令牌 ≤ 32 个证书，
   RSA ≤ 8192 位，e ≤ 2^32−1，证书/TSTInfo 序列号 ≤ 160 位（数值）——否则该签名为 `malformed_signature`；SignerInfo 签名算法为
   SHA-1/MD5/MD2 时为 `weak_algorithm`。DSS：流 ≤ 1 MiB（每类 ≤ 64 个），解码合计 ≤ 8 MiB，被重复引用的流只读取一次。.NET 额外
   防护（不影响报告）：修订解析器递归 ≤ 64、节点 ≤ 1,000,000、解压 ≤ 64 MiB、对象号 < 2^23；读取器每个 FlateDecode 流 ≤ 64 MiB、
   每次打开合计 ≤ 256 MiB、递归 ≤ 512，对象流头部只建立一次索引；证书链构建 ≤ 100 次尝试；OCSP 响应 ≤ 16 KiB，HTTP ≤ 4 MiB、10 秒。
-- 一致性：`testdata/pades-validate` = Go `9f68390` 的 `pades/testdata/validate`（语料 v15，80 个用例；及其引用的 golden 文件）
+- 一致性：`testdata/pades-validate` = Go `571b39d`（v0.33.0）的 `pades/testdata/validate`（语料 v16，112 个用例；及其引用的 golden 文件）
   （`./build/sync-validate.sh`，CI `validate-sync`）；每个用例的报告与 Go 的报告深度相等（`ValidatePdfCorpusTests`）。
 
 ## 与 Go / TS 的功能对比

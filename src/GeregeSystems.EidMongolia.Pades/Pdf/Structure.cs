@@ -35,11 +35,23 @@ internal static class Structure
     internal const int MaxXrefSections = 128;
 
     /// <summary>
-    /// ObjStm-ийн гишүүн хайлтын ажлын дээд хэмжээ: Σ (толгойд уншсан «дугаар offset» хосын тоо × задалсан өгөгдлийн урт)
-    /// (Go maxObjStmWork). Go-ийн уншигч гишүүн бүрд stream-ийг дахин задалж толгойг эхнээс нь уншдаг тул тайлан ижил байхын
-    /// тулд .NET (толгойг нэг удаа индексжүүлдэг) ч мөн адил татгалзана.
+    /// ObjStm-ийн гишүүн хайлтын ажлын хязгаар (Go v0.33.0 maxObjStmPairReads / maxObjStmWork / maxObjStmPass,
+    /// objStmCompressedWeight): Σ хос² ≤ 2^25 (нэг ObjStm-д ≤ 5 792 гишүүн), задлалт Σ (posSum + 32 × ⌊posSum / n⌋ × c) ≤ 2^33,
+    /// дамжлага Σ хос × max(n, c) ≤ 2^30 (n — задалсан, c — шахсан урт; posSum — гишүүн бүрийг олохын тулд задлах байт). Go-ийн
+    /// уншигч гишүүн бүрд stream-ийг дахин задалж толгойг эхнээс нь уншдаг тул тайлан ижил байхын тулд .NET (толгойг нэг удаа
+    /// индексжүүлдэг) ч мөн адил татгалзана.
     /// </summary>
-    private const long MaxObjStmWork = 1L << 30;
+    private const long MaxObjStmPairReads = 1L << 25;
+
+    private const long MaxObjStmWork = 1L << 33;
+    private const long MaxObjStmPass = 1L << 30;
+    private const long ObjStmCompressedWeight = 32;
+
+    /// <summary>xref stream-ийн /DecodeParms /Columns-ийн дээд утга (Go maxPredictorColumns).</summary>
+    private const long MaxPredictorColumns = 64;
+
+    /// <summary>Бусад stream-ийн predictor-ийн /Columns-ийн дээд утга (Go maxStreamColumns).</summary>
+    private const long MaxStreamColumns = 1L << 20;
 
     /// <summary>trailer / xref stream-ийн /Encrypt: лавлагаа эсвэл шууд толь (<c>/EncryptMetadata</c> биш). Go <c>\s</c> = [\t\n\f\r ].</summary>
     internal static readonly Regex EncryptRef =
@@ -221,6 +233,14 @@ internal static class Structure
         public string Typ = "", Filter = "";
         public int Filters;
         public bool Parms, Indirect;
+
+        /// <summary>
+        /// /DecodeParms-ийн predictor-ийн мөр (Go v0.33.0): ParmsRef — /DecodeParms-ийн дотор ямар ч лавлагаа (xref stream-д
+        /// хориотой); ParmsLibRef — уншигчийн resolve хийдэг лавлагаа (/DecodeParms массивын элемент, параметрийн /Predictor
+        /// /Columns); ColumnsBad — параметрийн /Columns бүхэл биш эсвэл &lt; 1; ColumnsMax — хамгийн их бүхэл /Columns.
+        /// </summary>
+        public bool ParmsRef, ParmsLibRef, ColumnsBad;
+        public long ColumnsMax;
         public long First, NCount;
         public List<long> W = new(), Index = new();
         public bool WBad, IndexBad, WSet, IndexSet;
@@ -242,9 +262,10 @@ internal static class Structure
 
         /// <summary>
         /// xref хэсгийн тоо (`trailer`-ийн араах толь + /Type /XRef толь), бүх xref stream-ийн мөрийн нийлбэр (/Index-ийн тоонууд,
-        /// /Index байхгүй бол /Size), ObjStm-ийн гишүүн хайлтын ажил (<see cref="MaxObjStmWork"/>).
+        /// /Index байхгүй бол /Size), ObjStm-ийн гишүүн хайлтын ажил (<see cref="MaxObjStmWork"/>, <see cref="MaxObjStmPairReads"/>,
+        /// <see cref="MaxObjStmPass"/>).
         /// </summary>
-        public long Sections, XrefEntries, ObjStmWork;
+        public long Sections, XrefEntries, ObjStmWork, ObjStmPairReads, ObjStmPass;
 
         public Scan(long budget, long inflateLeft)
         {
@@ -285,6 +306,9 @@ internal static class Structure
                         if (stack.Count == 0)
                         {
                             if (trailer) Sections++;
+                            // Ямар ч stream-ийн (ба толийн) /DecodeParms: /Columns шууд бүхэл 1…2^20, уншигчийн resolve хийдэг
+                            // лавлагаагүй (Go v0.33.0).
+                            if (info.ParmsLibRef || info.ColumnsBad || info.ColumnsMax > MaxStreamColumns) throw new PdfStructureException();
                             if (allowStream && !trailer && info.Typ == "XRef") XrefStm(info);
                             if (allowStream && (info.Typ == "ObjStm" || info.Typ == "XRef" || info.Indirect)) ObjStm(l, info);
                             return;
@@ -351,6 +375,13 @@ internal static class Structure
                                     {
                                         if (stack.Count == 1 && stack[0].Dict && stack[0].Key is "Type" or "Filter" or "DecodeParms" or "N" or "First")
                                             info.Indirect = true;
+                                        int depth = stack.Count;
+                                        if (depth >= 2 && stack[0].Dict && stack[0].Key == "DecodeParms")
+                                        {
+                                            info.ParmsRef = true;
+                                            if ((depth == 2 && !stack[1].Dict) || (stack[depth - 1].Dict && stack[depth - 1].Key is "Predictor" or "Columns"))
+                                                info.ParmsLibRef = true;
+                                        }
                                         // /Filter [6 0 R] — уншигч Index()-ээр resolve хийж задална (Go 900de73).
                                         if (stack.Count == 2 && stack[0].Dict && stack[0].Key == "Filter") info.Indirect = true;
                                         // /W, /Index-ийн лавлагаа (массив эсвэл элемент) — уншигч resolve хийхгүй, алдаа өгнө.
@@ -398,6 +429,12 @@ internal static class Structure
         /// <summary>Дээд түвшний толийн (ба /Filter массивын) энгийн утгыг тэмдэглэнэ.</summary>
         private void NoteScalar(List<Frame> stack, ObjStmInfo info, Tok tok, string val)
         {
+            int depth = stack.Count;
+            if (depth >= 2 && stack[0].Dict && stack[0].Key == "DecodeParms" && stack[depth - 1].Dict && stack[depth - 1].Key == "Columns")
+            {
+                if (tok != Tok.Word || !ParseInt(val, out long c) || c < 1) info.ColumnsBad = true;
+                else info.ColumnsMax = Math.Max(info.ColumnsMax, c);
+            }
             if (stack.Count == 1 && stack[0].Dict)
             {
                 switch (stack[0].Key)
@@ -483,34 +520,49 @@ internal static class Structure
             if (p < l.End && b[p] == '\n') p++;
             if (info.Typ == "XRef")
             {
+                if (info.ParmsRef || info.ColumnsMax > MaxPredictorColumns) throw new PdfStructureException();
                 XrefData(b, p, l.End, info);
                 return;
             }
             if (info.Filters == 0)
             {
                 // Шахаагүй ObjStm — өгөгдөл нь файлын үлдсэн хэсэг (дээд хязгаар); ажлын тооцоонд шууд /Length (байвал).
-                long pairs0 = ObjStmData(b, p, l.End, info);
                 long n0 = l.End - p;
                 if (info.Length >= 0) n0 = Math.Min(n0, info.Length);
-                ChargeObjStm(pairs0, n0);
+                var (pairs0, posSum0) = ObjStmData(b, p, l.End, info, n0);
+                ChargeObjStm(pairs0, n0, posSum0, 0);
                 return;
             }
             if (info.Filters > 1) throw new PdfStructureException(); // уншигч [/FlateDecode /FlateDecode …]-г гинжлэн задалдаг — давтахгүй (Go 900de73)
             if (info.Filter != "FlateDecode") return; // уншигч дэмжихгүй шүүлтүүр
             if (info.Parms) throw new PdfStructureException(); // predictor-тэй ObjStm-ийг давтахгүй — fail-closed
+            // c — шахсан өгөгдлийн урт: шууд /Length (уншигч зөвхөн тэр мужаас задална), байхгүй бол файлын үлдэгдэл.
+            long c = l.End - p;
+            if (info.Length >= 0) c = Math.Min(c, info.Length);
             var data = Inflate(b, p, l.End, _inflateLeft);
             if (data is null) return; // уншигч мөн задалж чадахгүй
             _inflateLeft -= data.Length;
             _budget -= data.Length;
-            long pairs = ObjStmData(data, 0, data.Length, info);
-            ChargeObjStm(pairs, data.Length);
+            var (pairs, posSum) = ObjStmData(data, 0, data.Length, info, data.Length);
+            ChargeObjStm(pairs, data.Length, posSum, c);
         }
 
-        /// <summary>Нэг ObjStm-ийн гишүүн хайлтын ажил (хосын тоо × өгөгдлийн урт)-ыг <see cref="MaxObjStmWork"/>-оос хасна (Go chargeObjStm).</summary>
-        private void ChargeObjStm(long pairs, long n)
+        /// <summary>
+        /// Go chargeObjStm — нэг ObjStm-ийн гишүүн хайлтын ажлыг хасна (n — задалсан урт, c — шахсан урт; FlateDecode биш бол 0):
+        /// хос² ≤ <see cref="MaxObjStmPairReads"/> (нийлбэр); хос × max(n, c) ≤ <see cref="MaxObjStmPass"/> (нийлбэр); posSum +
+        /// 32 × ⌊posSum / n⌋ × c ≤ <see cref="MaxObjStmWork"/> (нийлбэр).
+        /// </summary>
+        private void ChargeObjStm(long pairs, long n, long posSum, long c)
         {
-            if (pairs > 0 && n > 0 && pairs > (MaxObjStmWork - ObjStmWork) / n) throw new PdfStructureException();
-            ObjStmWork += pairs * n;
+            if (pairs > 0 && pairs > (MaxObjStmPairReads - ObjStmPairReads) / pairs) throw new PdfStructureException();
+            ObjStmPairReads += pairs * pairs;
+            long m = Math.Max(n, c);
+            if (pairs > 0 && m > 0 && pairs > (MaxObjStmPass - ObjStmPass) / m) throw new PdfStructureException();
+            ObjStmPass += pairs * m;
+            long w = 0;
+            if (n > 0) w = posSum + ObjStmCompressedWeight * (posSum / n) * c; // pairs ≤ 2^13, posSum ≤ pairs × n: халихгүй
+            if (w > MaxObjStmWork - ObjStmWork) throw new PdfStructureException();
+            ObjStmWork += w;
         }
 
         /// <summary>
@@ -589,13 +641,14 @@ internal static class Structure
         /// <summary>
         /// Go objStmData — толгойн «дугаар offset» хос бүрийн объектыг (өгөгдөл = b[start:end]) шалгана. Offset-ийг уншигчтай яг
         /// ижлээр: бүхэл бус токен = 0, сөрөг offset ба /First, int64-ийн wrap хэвээр; `first`-ийг нэг л удаа; өгөгдлийн
-        /// төгсгөлөөс цааш — алгасна; сөрөг байрлал → алдаа. Буцаах утга — уншсан хосын тоо (эхний токен нь EOF биш давталт).
+        /// төгсгөлөөс цааш — алгасна; сөрөг байрлал → алдаа. Буцаах утга — уншсан хосын тоо (эхний токен нь EOF биш давталт) ба
+        /// posSum = Σ min(First + offset, n) (уншигч гишүүн бүрийг олохын тулд задлах байт).
         /// </summary>
-        private long ObjStmData(byte[] b, int start, int end, ObjStmInfo info)
+        private (long Pairs, long PosSum) ObjStmData(byte[] b, int start, int end, ObjStmInfo info, long n)
         {
             var l = new Lex(b, start, end);
             long len = end - start;
-            long pairs = 0;
+            long pairs = 0, posSum = 0;
             bool firstDone = false;
             for (long i = 0; i < info.NCount; i++)
             {
@@ -604,6 +657,7 @@ internal static class Structure
                 long off = 0;
                 if (l.Next() == Tok.Word && ParseInt(l.Val, out long v)) off = v;
                 long at = unchecked(info.First + off);
+                if (at >= 0) posSum += Math.Min(at, n);
                 if (at < 0) throw new PdfStructureException();
                 if (at >= len || (at == info.First && firstDone)) continue;
                 firstDone = firstDone || at == info.First;
@@ -611,7 +665,7 @@ internal static class Structure
                 Object(b, (int)(start + at), end, false);
             }
             if (_budget < 0) throw new PdfStructureException();
-            return pairs;
+            return (pairs, posSum);
         }
     }
 
@@ -662,6 +716,22 @@ internal static class Structure
                 bool bad = false;
                 WalkRefs(s.Header, 0, x => bad |= InStream(x));
                 if (bad) throw new PdfStructureException();
+                // xref-ийн заасан /Type /ObjStm агуулагч /Extends-тэй (ямар ч утгатай): Go-ийн уншигч гишүүн хайлт бүрд бүх
+                // гинжийг задалдаг, хууль ёсны бичигчид /Extends ашигладаггүй — fail-closed (Go v0.33.0, corpus v16). /Type-ийг
+                // толгойн лавлагааг шалгасны дараа л уншина.
+                if (p == c && s.Header.ContainsKey("Extends"))
+                {
+                    string typ;
+                    try
+                    {
+                        typ = v.Key("Type").Name;
+                    }
+                    catch (Exception e) when (Prechecks.IsParseError(e))
+                    {
+                        return; // уншигч энд унадаг баримт — дуудагч PDF_INVALID
+                    }
+                    if (typ == "ObjStm") throw new PdfStructureException();
+                }
                 if (s.Header.GetValueOrDefault("Extends") is not ObjPtr ext) break;
                 p = ext;
             }
@@ -753,6 +823,10 @@ internal static class Structure
             if (v.Data is not PdfStream s || v.Key("Type").Name != "ObjStm") return null;
             n = v.Key("N").Int64;
             data = r.StreamBytes(v, s, structural: true);
+        }
+        catch (PdfWorkLimitException)
+        {
+            throw new PdfStructureException(); // ажлын төсөв хэтэрсэн нь «уншигдахгүй» биш — fail-closed (Go v0.33.0)
         }
         catch (Exception e) when (Prechecks.IsParseError(e))
         {

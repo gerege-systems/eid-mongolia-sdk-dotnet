@@ -35,6 +35,9 @@ internal static class Dss
             ["OCSPs"] = new(),
             ["CRLs"] = new(),
         };
+        // Толгой нь object stream руу заасан / лавлагаа, predictor-тэй / том шууд бус /Length-тэй хуучин stream-ийг уншихгүй (Go
+        // v0.33.0 pdfwork.StreamGuard): заалт хэвээр, зөвхөн агуулгаар давхардлыг танихгүй.
+        var guard = new StreamGuard(inc.Doc);
         foreach (var key in new[] { "Certs", "OCSPs", "CRLs" })
         {
             var arr = old.Key(key);
@@ -44,7 +47,7 @@ internal static class Dss
                 var e = arr.Index(i);
                 var refStr = Serializer.SerializeToString(e, ap.Id);
                 lists[key].Add(refStr);
-                if (e.Kind == PdfKind.Stream)
+                if (e.Kind == PdfKind.Stream && !guard.Unsafe(e))
                 {
                     var data = e.StreamBytes();
                     if (data.Length > MaxDssStream) data = data.AsSpan(0, MaxDssStream).ToArray();
