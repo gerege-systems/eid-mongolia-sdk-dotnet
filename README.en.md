@@ -34,9 +34,9 @@ Full documentation: <https://developer.eidmongolia.mn/#overview>.
 From [nuget.org](https://www.nuget.org/profiles/geregecore):
 
 ```bash
-dotnet add package GeregeSystems.EidMongolia --version 0.18.0             # RP SDK
-dotnet add package GeregeSystems.EidMongolia.AspNetCore --version 0.18.0  # for ASP.NET Core (brings core)
-dotnet add package GeregeSystems.EidMongolia.Pades --version 0.18.0       # client-side PAdES (brings core)
+dotnet add package GeregeSystems.EidMongolia --version 0.18.1             # RP SDK
+dotnet add package GeregeSystems.EidMongolia.AspNetCore --version 0.18.1  # for ASP.NET Core (brings core)
+dotnet add package GeregeSystems.EidMongolia.Pades --version 0.18.1       # client-side PAdES (brings core)
 ```
 
 The `.nupkg` (+ `.snupkg` symbols) of each release is also available on
@@ -593,7 +593,7 @@ string json = rep.ToJson();
 
 ## Support compared with Go / TS
 
-| Feature | .NET 0.18.0 | Go | TS |
+| Feature | .NET 0.18.1 | Go | TS |
 |---|---|---|---|
 | Client, errors, route table, discovery | ✓ | ✓ | ✓ |
 | Authentication: push, device link (QR / Web2App / App2App), QR ticker | ✓ | ✓ | ✓ |

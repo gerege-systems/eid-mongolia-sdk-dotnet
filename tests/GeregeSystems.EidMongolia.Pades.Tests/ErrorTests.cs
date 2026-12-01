@@ -64,6 +64,7 @@ public class ErrorTests
 
     [Theory]
     [InlineData("NOT-A-UUID", null)]
+    [InlineData("8a9b0c1d-2e3f-4a5b-8c6d-7e8f9a0b1c2d\n", null)] // "$" нь төгсгөлийн "\n"-ийн өмнө таардаг байсан
     [InlineData(null, "de")]
     public void PrepareRejectsBadOptions(string? docId, string? lang)
     {

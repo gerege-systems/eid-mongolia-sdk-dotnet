@@ -43,7 +43,8 @@ public static partial class EidPades
     private const string PageProvider = "ca.eidmongolia.mn";
     private const int MaxFileName = 120;
     private static readonly TimeSpan SigningZone = TimeSpan.FromHours(8);
-    private static readonly Regex UuidRe = new("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOptions.CultureInvariant);
+    // \z, not $: .NET "$" also matches before a final "\n".
+    private static readonly Regex UuidRe = new(@"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z", RegexOptions.CultureInvariant);
 
     internal static bool IsUuid(string s) => UuidRe.IsMatch(s);
 
