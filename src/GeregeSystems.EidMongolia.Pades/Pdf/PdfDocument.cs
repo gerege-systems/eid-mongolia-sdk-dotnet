@@ -328,7 +328,9 @@ internal sealed class PdfDocument
             if (strm.Data is not PdfStream objStm) throw new PdfFormatException("not a stream");
             // Толгойг нэг л удаа (хэрэгтэй хүртлээ) уншиж индекслэнэ (TS reader ObjStmIndex) — гишүүн бүрд толгойг эхнээс нь
             // уншвал n гишүүнтэй ObjStm-д O(n × өгөгдөл). Утга нь өмнөх давталттай ижил: эхний таарсан хос, бүхэл биш id/off → 0,
-            // /N эсвэл EOF хүртэл; толгойн алдаа зөвхөн тэр хүртэл олдоогүй гишүүнд.
+            // /N эсвэл EOF хүртэл; толгойн алдаа зөвхөн тэр хүртэл олдоогүй гишүүнд. First-id-match (uint32) is the Go library's
+            // rule; Structure.Check (CheckObjStmIds, run before every Prepare / SuggestPlacement / Complete / ValidatePdf read)
+            // rejects any header where it could pick another pair than the xref index.
             if (!_objStms.TryGetValue(objStm.Ptr, out var ix))
             {
                 ix = new ObjStmIndex(StreamBytes(strm, objStm, structural: true), n);

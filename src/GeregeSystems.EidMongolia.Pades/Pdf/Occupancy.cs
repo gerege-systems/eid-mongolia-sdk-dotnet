@@ -590,6 +590,13 @@ internal static class Occupancy
     {
         private readonly long[] _page;
         private readonly Dictionary<uint, Font> _fonts = new();
+
+        /// <summary>
+        /// Inflated content / form streams by object: a form drawn by many <c>Do</c>s, or one stream listed many times in
+        /// /Contents, is inflated once per scan — its compressed input can be far larger than its output (which is all
+        /// MaxBytes charges). Every use still charges its decoded length, so the result is unchanged.
+        /// </summary>
+        private readonly Dictionary<ObjPtr, byte[]> _inflated = new();
         private int _bytes;
         private int _ops;
 
@@ -627,7 +634,17 @@ internal static class Occupancy
             byte[] b;
             if (flate)
             {
-                b = ZlibStrict.Decode(raw, left) ?? throw new UnscannableException("flate");
+                // A cached decode had b.Length ≤ the earlier left; decoding again with a smaller left gives b, or null when
+                // b.Length > left — the same "flate" result.
+                if (v.Ptr != default && _inflated.TryGetValue(v.Ptr, out var hit))
+                {
+                    b = hit.Length <= left ? hit : throw new UnscannableException("flate");
+                }
+                else
+                {
+                    b = ZlibStrict.Decode(raw, left) ?? throw new UnscannableException("flate");
+                    if (v.Ptr != default) _inflated[v.Ptr] = b;
+                }
             }
             else
             {

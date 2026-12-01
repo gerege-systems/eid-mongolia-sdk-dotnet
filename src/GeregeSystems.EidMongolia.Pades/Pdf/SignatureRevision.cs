@@ -19,7 +19,6 @@ internal static class SignatureRevision
     public const string SubFilter = "ETSI.CAdES.detached";
     public const int ReasonMaxUnits = 127;
     private const int ByteRangeWidth = 40;
-    private const int MaxDepth = 32;
 
     /// <summary>
     /// vis өгсөн бол харагдах widget (APPEARANCE_SPEC.md): /Rect нь vis.Page хуудсан дээр, /F 4, /AP /N form XObject (+ 2
@@ -72,7 +71,7 @@ internal static class SignatureRevision
             // Үл харагдах (digitorus createVisualSignature, invisible): эхний хуудас.
             var fld = new MemoryStream();
             fld.Ascii("<<\n  /Type /Annot\n  /Subtype /Widget\n  /Rect [0 0 0 0]\n");
-            (page, hasPage) = FirstPage(root.Key("Pages"), 0);
+            (page, hasPage) = SignatureAppearance.NthPage(root.Key("Pages"), 1); // Go firstPage = nthPage(…, 1) (WalkPages bounds)
             if (hasPage) fld.Ascii(string.Create(CultureInfo.InvariantCulture, $"  /P {page.Ptr.Id} {page.Ptr.Gen} R\n"));
             fld.Ascii(string.Create(CultureInfo.InvariantCulture, $"  /F 132\n  /FT /Sig\n  /T ({fieldName})\n  /V {sigId} 0 R\n>>"));
             inc.WriteObject(fieldId, fld.ToArray());
@@ -235,25 +234,6 @@ internal static class SignatureRevision
             raw[3 + 2 * i] = (byte)s[i];
         }
         return Serializer.HexString(raw);
-    }
-
-    private static (PdfValue Page, bool Ok) FirstPage(PdfValue v, int depth)
-    {
-        if (depth > MaxDepth) return (default, false);
-        switch (v.Key("Type").Name)
-        {
-            case "Page":
-                return (v, true);
-            case "Pages":
-                var kids = v.Key("Kids");
-                for (int i = 0; i < kids.Len; i++)
-                {
-                    var (p, ok) = FirstPage(kids.Index(i), depth + 1);
-                    if (ok) return (p, true);
-                }
-                break;
-        }
-        return (default, false);
     }
 
     /// <summary>"(D:YYYYMMDDHHmmSS+HH'mm')" — t-ийн өөрийн offset-оор.</summary>

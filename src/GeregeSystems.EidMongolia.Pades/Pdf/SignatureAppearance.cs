@@ -293,31 +293,69 @@ internal static class SignatureAppearance
         return (box, rot);
     }
 
-    /// <summary>/Pages модны n дэх (1-ээс) /Page (модны дарааллаар, гүн ≤ 32).</summary>
+    /// <summary>
+    /// Go core.maxPageTreeNodes (APPEARANCE_SPEC §1): the most /Pages tree nodes one walk enters, 1 + 33 × 65 537 =
+    /// 2 162 722. Depth ≤ 32 alone does not bound a walk: a node listed as its own kid, a cycle between two nodes or a
+    /// subtree listed many times expands to 2^32+ nodes out of a few objects. A walk stops at the page limit (65 537 pages)
+    /// and a page is at depth ≤ 32, so a tree whose nodes all lead to pages has at most 33 × 65 537 nodes, whatever the fan-out.
+    /// </summary>
+    internal const int MaxPageTreeNodes = 1 + 33 * ((1 << 16) + 1);
+
+    /// <summary>Nodes entered by one <see cref="WalkPages"/> call (observable by tests).</summary>
+    internal sealed class PageTreeWalk
+    {
+        public int Visits { get; set; }
+    }
+
+    /// <summary>
+    /// Go core.walkPages — calls <paramref name="page"/> for every /Type /Page node of the /Pages tree in /Kids order,
+    /// depth ≤ 32 (root = 0); <paramref name="page"/> returns false to end the walk. Nodes are not deduplicated (the same
+    /// /Page listed twice is two pages). Every entered node — the root and each /Kids element, whatever its type, also past
+    /// the depth limit — counts; entering the node after the MaxPageTreeNodes-th → <see cref="PdfFormatException"/>
+    /// (PDF_INVALID). A /Kids element that is a direct (inline) dictionary of /Type /Page or /Pages →
+    /// <see cref="PdfFormatException"/> (ISO 32000-1 §7.7.3.2: kids are indirect; a direct page has no object number of its
+    /// own, so the widget's page revision would overwrite the object holding it); other direct kids are skipped. Objects are
+    /// read through the document's cache (each indirect object parsed once).
+    /// </summary>
+    internal static void WalkPages(PdfValue root, Func<PdfValue, bool> page, PageTreeWalk? w = null)
+    {
+        var counter = w ?? new PageTreeWalk();
+        bool done = false;
+        void Walk(PdfValue v, int depth, bool direct)
+        {
+            if (++counter.Visits > MaxPageTreeNodes)
+                throw new PdfFormatException(string.Create(CultureInfo.InvariantCulture,
+                    $"/Pages tree has more than {MaxPageTreeNodes} nodes (a cycle or a subtree listed too often)"));
+            if (depth > MaxDepth) return;
+            var t = v.Key("Type").Name;
+            if (direct && t is "Page" or "Pages")
+                throw new PdfFormatException("direct (inline) /" + t + " kid in /Kids — kids must be indirect references");
+            if (t == "Page")
+            {
+                done = !page(v);
+            }
+            else if (t == "Pages")
+            {
+                var kids = v.Key("Kids");
+                var raw = kids.Data as PdfArray;
+                for (int i = 0; i < kids.Len && !done; i++) Walk(kids.Index(i), depth + 1, raw?[i] is not ObjPtr);
+            }
+        }
+        Walk(root, 0, false);
+    }
+
+    /// <summary>/Pages модны n дэх (1-ээс) /Page (модны дарааллаар, гүн ≤ 32; <see cref="WalkPages"/>-ийн хязгаартай).</summary>
     public static (PdfValue Page, bool Ok) NthPage(PdfValue root, int n)
     {
         if (n < 1) return (default, false);
-        (PdfValue, bool) Walk(PdfValue v, int depth)
+        PdfValue found = default;
+        bool ok = false;
+        WalkPages(root, p =>
         {
-            if (depth > MaxDepth) return (default, false);
-            switch (v.Key("Type").Name)
-            {
-                case "Page":
-                    n--;
-                    return (v, n == 0);
-                case "Pages":
-                    var kids = v.Key("Kids");
-                    for (int i = 0; i < kids.Len; i++)
-                    {
-                        var (p, ok) = Walk(kids.Index(i), depth + 1);
-                        if (ok) return (p, true);
-                        if (n <= 0) break;
-                    }
-                    break;
-            }
-            return (default, false);
-        }
-        return Walk(root, 0);
+            if (--n == 0) (found, ok) = (p, true);
+            return n > 0;
+        });
+        return (found, ok);
     }
 
     /// <summary>
@@ -330,30 +368,21 @@ internal static class SignatureAppearance
     {
         var pages = PageList(Incremental.Open(doc).Root.Key("Pages"));
         int n = pages.Count;
+        var scanned = new VerifyScan();
         for (int i = n - 1; i >= 0; i--)
-            if (!IsVerifyPage(pages[i], verifyUri)) return (i + 1, n);
+            if (!IsVerifyPage(pages[i], verifyUri, scanned)) return (i + 1, n);
         return (n, n);
     }
 
-    /// <summary>Go core.pageList: /Page объектууд /Pages модны дарааллаар (гүн ≤ 32, хамгийн ихдээ 65 537).</summary>
+    /// <summary>Go core.pageList: /Page объектууд /Pages модны дарааллаар (гүн ≤ 32, хамгийн ихдээ 65 537; <see cref="WalkPages"/>).</summary>
     internal static List<PdfValue> PageList(PdfValue root)
     {
         var pages = new List<PdfValue>();
-        void Walk(PdfValue v, int depth)
+        WalkPages(root, v =>
         {
-            if (depth > MaxDepth || pages.Count > 1 << 16) return;
-            switch (v.Key("Type").Name)
-            {
-                case "Page":
-                    pages.Add(v);
-                    break;
-                case "Pages":
-                    var kids = v.Key("Kids");
-                    for (int i = 0; i < kids.Len; i++) Walk(kids.Index(i), depth + 1);
-                    break;
-            }
-        }
-        Walk(root, 0);
+            pages.Add(v);
+            return pages.Count <= 1 << 16;
+        });
         return pages;
     }
 
@@ -371,9 +400,10 @@ internal static class SignatureAppearance
         if (page == 0)
         {
             page = n;
+            var scanned = new VerifyScan();
             for (int i = n - 1; verifyUri != "" && i >= 0; i--)
             {
-                if (!IsVerifyPage(pages[i], verifyUri))
+                if (!IsVerifyPage(pages[i], verifyUri, scanned))
                 {
                     page = i + 1;
                     break;
@@ -401,17 +431,44 @@ internal static class SignatureAppearance
     }
 
     /// <summary>Go isVerifyPage-ийн уншиx /Annots-ийн дээд тоо (PLACEMENT_SPEC §3.7-тэй ижил).</summary>
-    private const int MaxVerifyAnnots = 10000;
+    internal const int MaxVerifyAnnots = 10000;
 
-    /// <summary>Go isVerifyPage: хуудсын /Annots-д verifyUri руу заасан Link байгаа эсэх. Уншиж чадахгүй → false.</summary>
-    internal static bool IsVerifyPage(PdfValue page, string verifyUri)
+    /// <summary>
+    /// Go core.maxVerifyScanAnnots: the most /Annots entries one verify-page scan reads over all pages (each page at most
+    /// MaxVerifyAnnots); one more → <see cref="PdfFormatException"/> (PDF_INVALID).
+    /// </summary>
+    internal const int MaxVerifyScanAnnots = 1 << 17;
+
+    /// <summary>/Annots entries read by one verify-page scan.</summary>
+    internal sealed class VerifyScan
     {
+        public int Annots;
+    }
+
+    /// <summary>
+    /// Go isVerifyPage: хуудсын /Annots-д verifyUri руу заасан Link байгаа эсэх. Уншиж чадахгүй → false. Entries are counted
+    /// in <paramref name="scanned"/> before each is read; past MaxVerifyScanAnnots → <see cref="PdfFormatException"/> (not
+    /// swallowed).
+    /// </summary>
+    internal static bool IsVerifyPage(PdfValue page, string verifyUri, VerifyScan scanned)
+    {
+        PdfValue annots;
         try
         {
-            var annots = page.Key("Annots");
-            if (annots.Kind != PdfKind.Array) return false;
-            int m = Math.Min(annots.Len, MaxVerifyAnnots);
-            for (int i = 0; i < m; i++)
+            annots = page.Key("Annots");
+        }
+        catch (Exception e) when (Prechecks.IsParseError(e))
+        {
+            return false;
+        }
+        if (annots.Kind != PdfKind.Array) return false;
+        int m = Math.Min(annots.Len, MaxVerifyAnnots);
+        for (int i = 0; i < m; i++)
+        {
+            if (++scanned.Annots > MaxVerifyScanAnnots)
+                throw new PdfFormatException(string.Create(CultureInfo.InvariantCulture,
+                    $"verify page scan reads more than {MaxVerifyScanAnnots} annotations"));
+            try
             {
                 var a = annots.Index(i);
                 if (a.Kind != PdfKind.Dict || a.Key("Subtype").Name != "Link") continue;
@@ -420,33 +477,24 @@ internal static class SignatureAppearance
                     string.Equals(act.Key("URI").RawString, verifyUri, StringComparison.Ordinal))
                     return true;
             }
-        }
-        catch (Exception e) when (Prechecks.IsParseError(e))
-        {
+            catch (Exception e) when (Prechecks.IsParseError(e))
+            {
+                return false;
+            }
         }
         return false;
     }
 
-    /// <summary>Баримтын /Pages модны /Page объектын тоо (модыг тоолно, /Count-д итгэхгүй).</summary>
+    /// <summary>Баримтын /Pages модны /Page объектын тоо (модыг тоолно, /Count-д итгэхгүй; <see cref="WalkPages"/>).</summary>
     public static int PageCount(byte[] doc)
     {
         var inc = Incremental.Open(doc);
         int n = 0;
-        void Walk(PdfValue v, int depth)
+        WalkPages(inc.Root.Key("Pages"), _ =>
         {
-            if (depth > MaxDepth || n > 1 << 16) return;
-            switch (v.Key("Type").Name)
-            {
-                case "Page":
-                    n++;
-                    break;
-                case "Pages":
-                    var kids = v.Key("Kids");
-                    for (int i = 0; i < kids.Len; i++) Walk(kids.Index(i), depth + 1);
-                    break;
-            }
-        }
-        Walk(inc.Root.Key("Pages"), 0);
+            n++;
+            return n <= 1 << 16;
+        });
         return n;
     }
 }
