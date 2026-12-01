@@ -7,8 +7,24 @@ using GeregeSystems.EidMongolia.Pades.Crypto;
 
 namespace GeregeSystems.EidMongolia.Pades.Validation;
 
-/// <summary>Цуцлалтын эх сурвалжийн хариу (TS CertStatus): eID олгогчийн гаргасан гэрчилгээний төлөв.</summary>
-internal readonly record struct CertStatusResult(bool Issued, bool Revoked, GoTime? RevokedAt);
+/// <summary>
+/// Цуцлалтын эх сурвалжийн хариу (Go validate.CertStatus). Reason — цуцалсан бол CRLReason (RFC 5280 §5.3.1; OCSP
+/// revocationReason / CRL reasonCode, алга бол 0 = unspecified); TSA-ийн цагийн тэмдэгт (ValRevocation.BenignTsaRevocation).
+/// </summary>
+internal readonly record struct CertStatusResult(bool Issued, bool Revoked, GoTime? RevokedAt, long Reason = 0)
+{
+    /// <summary>
+    /// Go CertStatus.AddRevocation — нэг гэрчилгээний цуцалсан нотолгоог нэгтгэнэ (DSS, онлайн): RevokedAt = хамгийн эрт; Reason —
+    /// бүх нотолгоо benign бол тэдгээрийн нэг, эс бөгөөс эхний benign бус шалтгаан (fail-closed).
+    /// </summary>
+    public CertStatusResult AddRevocation(GoTime at, long reason)
+    {
+        if (!Revoked || RevokedAt is not { } ra) return new CertStatusResult(true, true, at, reason);
+        var r = Reason;
+        if (ValRevocation.BenignReason(r) && !ValRevocation.BenignReason(reason)) r = reason;
+        return new CertStatusResult(true, true, GoTime.Before(at, ra) ? at : ra, r);
+    }
+}
 
 /// <summary>
 /// cert — шалгах гэрчилгээ, issuer — гинжийн (гарын үсгээр баталгаажсан) олгогч: нотолгоо энэ хосынх байх ёстой. at — шалгах
@@ -294,6 +310,29 @@ internal sealed class Evaluator
         return (info, chain, info.Trusted);
     }
 
+    /// <summary>
+    /// Go tsaRevocation — TSA-ийн гэрчилгээний (chain[0], олгогч chain[1]) цуцлалт at (токены genTime) цагт: "good" | "revoked" |
+    /// "unknown". Эх сурвалж нь гарын үсэг зурагчийнхтай ижил (онлайн OCSP/CRL → баримтын DSS), гэхдээ олгогч нь eID-ийн 04/05
+    /// байх шаардлагагүй — нотолгоо нь гинжийн олгогчийнх байх ёстой. genTime-аас хойш affiliationChanged / superseded /
+    /// cessationOfOperation-оор цуцлагдсан (<see cref="ValRevocation.BenignTsaRevocation"/>) бол "good".
+    /// </summary>
+    private async Task<string> TsaRevocationAsync(List<ValCert> chain, GoTime at, CancellationToken ct)
+    {
+        if (chain.Count < 2 || _status is null) return "unknown";
+        CertStatusResult st;
+        try
+        {
+            st = await _status.CertStatusAsync(chain[0], chain[1], at, ct).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException && (e is not OperationCanceledException || !ct.IsCancellationRequested))
+        {
+            return "unknown";
+        }
+        if (!st.Issued) return "unknown";
+        if (st.Revoked && !ValRevocation.BenignTsaRevocation(st.RevokedAt ?? GoTime.Zero, st.Reason, at)) return "revoked";
+        return "good";
+    }
+
     public async Task<SignatureReport> EvaluateSignatureAsync(RawSignature r, CancellationToken ct)
     {
         var s = new SignatureReport
@@ -344,11 +383,27 @@ internal sealed class Evaluator
         var at = _now;
         GoTime? signingTime = null;
         List<ValCert>? tsChain = null;
+        bool tsaUnknown = false;
         if (r.Timestamp is not null)
         {
             var ts = EvaluateTimestamp(r.Timestamp);
             tsChain = ts.Chain;
             s.Timestamp = ts.Info;
+            if (ts.Ok)
+            {
+                // TSA-ийн гэрчилгээний цуцлалт — гарын үсэг зурагчийнхтай ижил эх сурвалж (DSS / онлайн), токены цагаар (Go v0.33.0).
+                switch (await TsaRevocationAsync(ts.Chain!, r.Timestamp.Time, ct).ConfigureAwait(false))
+                {
+                    case "revoked":
+                        // genTime-д / өмнө, эсвэл түлхүүр алдагдсан байж болох шалтгаанаар цуцлагдсан → цагийн тэмдэгт итгэхгүй.
+                        ts.Info.Trusted = false;
+                        ts.Ok = false;
+                        break;
+                    case "unknown":
+                        tsaUnknown = true;
+                        break;
+                }
+            }
             if (ts.Ok)
             {
                 signingTime = r.Timestamp.Time;
@@ -387,6 +442,8 @@ internal sealed class Evaluator
         {
             s.ProblemList.Add(ProblemRevocationUnknown);
         }
+        // TSA-ийн цуцлалт тогтоогдоогүй — гарын үсэг зурагчийнхтай адил «хүчинтэй» гэж хэлэхгүй (цагийн тэмдгийг ашигласан ч).
+        if (tsaUnknown && !s.ProblemList.Contains(ProblemRevocationUnknown)) s.ProblemList.Add(ProblemRevocationUnknown);
         // Баримт гарын үсгийн дараа (гарын үсгээс өөрөөр) өөрчлөгдсөн бол /Name-ийг платформын баталсан гэж харуулахгүй (Go validate.go,
         // TS evaluate.ts; корпус v14 doc-signer-modified).
         if (trusted && info.IssuedByEid && info.Usage == "document_signer" && !s.ProblemList.Contains(ProblemRevoked) && (r.CoversWhole || r.LaterSignaturesOnly))
@@ -396,7 +453,7 @@ internal sealed class Evaluator
         }
         if (cades && r.SigningTimeAttr && info.IssuedByEid) s.ProblemList.Add(ProblemMalformed);
         if (!r.CoversWhole && !r.LaterSignaturesOnly) s.ProblemList.Add(ProblemModifiedAfter);
-        if (chain is not null) s.Ltv = LtvCoverage(r.Dss, at, _now, new[] { chain, tsChain ?? new List<ValCert>() });
+        if (chain is not null) s.Ltv = LtvCoverage(r.Dss, at, _now, chain, tsChain ?? new List<ValCert>());
         if (cades)
         {
             s.SignatureLevel = signingTime is not null && s.Ltv is { Complete: true } ? "PAdES-BASELINE-LT"
@@ -505,46 +562,50 @@ internal sealed class Evaluator
 
     // ── LTV (ltv.go) ──
 
-    private const string OidOcspNoCheck = "1.3.6.1.5.5.7.48.1.5";
-
     /// <summary>
     /// Go ltvCoverage — гинжийн (leaf → root) ба TSA гинжийн root-оос бусад гэрчилгээ бүрд DSS-д олгогчийн (эсвэл delegated
-    /// nocheck responder-ийн) зурсан, CertID таарсан, good, at-д шинэлэг OCSP эсвэл олгогчийн, шинэлэг, тэр гэрчилгээг агуулаагүй
-    /// CRL. now — шалгагчийн одоо (ирээдүйн thisUpdate-ийг татгалзана).
+    /// responder-ийн — <see cref="ValRevocation.ResponderOk(ValOcspResp, ValCert)"/>) зурсан, CertID таарсан, good, at-д шинэлэг
+    /// OCSP эсвэл хүрээ нь тэр гэрчилгээг бүрэн агуулсан, шинэлэг, тэр гэрчилгээг агуулаагүй CRL. TSA-ийн гэрчилгээнд (tsChain[0])
+    /// at-аас хойш түлхүүр алдагдаагүй шалтгаантай цуцалсан нотолгоо мөн хамралт. now — шалгагчийн одоо.
     /// </summary>
-    private static LtvInfo LtvCoverage(RawDss? dss, GoTime at, GoTime now, List<ValCert>[] chains)
+    private static LtvInfo LtvCoverage(RawDss? dss, GoTime at, GoTime now, List<ValCert> chain, List<ValCert> tsChain)
     {
         var o = new LtvInfo();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var chain in chains)
+        var chains = new[] { chain, tsChain };
+        for (int ci = 0; ci < chains.Length; ci++)
         {
-            for (int i = 0; i + 1 < chain.Count; i++)
+            var ch = chains[ci];
+            for (int i = 0; i + 1 < ch.Count; i++)
             {
-                var cert = chain[i];
-                var issuer = chain[i + 1];
+                var cert = ch[i];
+                var issuer = ch[i + 1];
                 if (!seen.Add(cert.Id)) continue;
-                if (dss is null || !Covered(cert, issuer, at, now, dss)) o.MissingList.Add(GoFmt.CommonName(cert.RawSubject));
+                if (dss is null || !Covered(cert, issuer, at, now, dss, ci == 1 && i == 0)) o.MissingList.Add(GoFmt.CommonName(cert.RawSubject));
             }
         }
         o.Complete = o.MissingList.Count == 0 && seen.Count > 0;
         return o;
     }
 
-    private static bool Covered(ValCert cert, ValCert issuer, GoTime at, GoTime now, RawDss dss)
+    private static bool Covered(ValCert cert, ValCert issuer, GoTime at, GoTime now, RawDss dss, bool tsa)
     {
         for (int k = 0; k < dss.Ocsps.Count; k++)
         {
-            if (dss.OcspPlain(k, cert, issuer) is not { } resp) continue;
-            if (resp.Status != "good" || !ValRevocation.OcspCertIdMatches(dss.Ocsps[k], cert, issuer)) continue;
-            if (resp.Certificate is { } rc && !rc.Raw.AsSpan().SequenceEqual(issuer.Raw) && rc.Extension(OidOcspNoCheck) is null) continue;
+            if (dss.OcspPlain(k, cert, issuer) is not { } resp || !ValRevocation.OcspCertIdMatches(dss.Ocsps[k], cert, issuer)) continue;
+            bool benign = tsa && resp.Status == "revoked" && resp.RevokedAt is { } ra &&
+                ValRevocation.BenignTsaRevocation(GoTime.FromPrecise(ra), resp.Reason, at);
+            if (resp.Status != "good" && !benign) continue;
+            if (!ValRevocation.ResponderOk(resp, issuer)) continue;
             if (ValRevocation.OcspFreshAt(resp, at, now)) return true;
         }
         for (int k = 0; k < dss.Crls.Count; k++)
         {
-            if (!dss.CrlFor(k, cert, issuer)) continue;
+            // Зөвхөн хүрээ нь энэ гэрчилгээг бүрэн агуулсан CRL (delta / onlySomeReasons «good» биш).
+            if (dss.ScopeOf(k, cert, issuer) != CrlScope.Complete) continue;
             var crl = dss.Crl(k)!;
             if (!ValRevocation.FreshAt(crl.ThisUpdate, crl.NextUpdate, at, now)) continue;
-            if (ValRevocation.CrlListed(crl, cert) is not null) continue;
+            if (ValRevocation.CrlRevokedIn(crl, cert, CrlScope.Complete) is { } rv && !(tsa && ValRevocation.BenignTsaRevocation(rv.Time, rv.Reason, at))) continue;
             return true;
         }
         return false;
@@ -617,11 +678,7 @@ internal sealed class DssStatus : IStatusSource
 
     public Task<CertStatusResult> CertStatusAsync(ValCert cert, ValCert issuer, GoTime at, CancellationToken ct)
     {
-        GoTime? revoked = null;
-        void MarkRevoked(GoTime t)
-        {
-            if (revoked is not { } r || GoTime.Before(t, r)) revoked = t;
-        }
+        var st = default(CertStatusResult); // цуцалсан нотолгоонуудын нэгтгэл (CertStatusResult.AddRevocation)
         bool good = false;
         int nOcsp = _dss?.Ocsps.Count ?? 0;
         for (int k = 0; k < nOcsp; k++)
@@ -629,19 +686,21 @@ internal sealed class DssStatus : IStatusSource
             ct.ThrowIfCancellationRequested();
             var resp = _dss!.OcspFor(k, cert, issuer);
             if (resp is null) continue;
-            if (resp.Status == "revoked") MarkRevoked(GoTime.FromPrecise(resp.RevokedAt!.Value));
+            if (resp.Status == "revoked") st = st.AddRevocation(GoTime.FromPrecise(resp.RevokedAt!.Value), resp.Reason);
             else if (resp.Status == "good") good = good || ValRevocation.OcspFreshAt(resp, at, _now);
         }
         int nCrl = _dss?.Crls.Count ?? 0;
         for (int k = 0; k < nCrl; k++)
         {
             ct.ThrowIfCancellationRequested();
-            if (!_dss!.CrlFor(k, cert, issuer)) continue;
+            // Хүрээ: бүрэн CRL — revoked эсвэл good; delta / onlySomeReasons — зөвхөн revoked.
+            var scope = _dss!.ScopeOf(k, cert, issuer);
+            if (scope == CrlScope.OutOfScope) continue;
             var crl = _dss.Crl(k)!;
-            if (ValRevocation.CrlListed(crl, cert) is { } t) MarkRevoked(t);
-            else good = good || ValRevocation.FreshAt(crl.ThisUpdate, crl.NextUpdate, at, _now);
+            if (ValRevocation.CrlRevokedIn(crl, cert, scope) is { } rv) st = st.AddRevocation(rv.Time, rv.Reason);
+            else if (scope == CrlScope.Complete) good = good || ValRevocation.FreshAt(crl.ThisUpdate, crl.NextUpdate, at, _now);
         }
-        if (revoked is not null) return Task.FromResult(new CertStatusResult(true, true, revoked));
+        if (st.Revoked) return Task.FromResult(st);
         if (good) return Task.FromResult(new CertStatusResult(true, false, null));
         return Task.FromResult(new CertStatusResult(false, false, null));
     }
@@ -672,10 +731,14 @@ internal sealed class OnlineStatus : IStatusSource
         var key = Asn1.Hex(cert.Raw) + ":" + Asn1.Hex(issuer.Raw);
         if (_cache.TryGetValue(key, out var hit)) return hit;
         var st = await OcspAsync(cert, issuer, ct).ConfigureAwait(false) ?? await CrlAsync(cert, issuer, ct).ConfigureAwait(false);
-        if (_fallback is not null && (st is null || !st.Value.Revoked))
+        // Онлайн «revoked» (түлхүүр алдагдаагүй шалтгаантай) бол DSS-ийн цуцалсан нотолгоог мөн нэгтгэнэ — DSS-д keyCompromise
+        // байвал TSA-ийн цагийн тэмдэгт итгэхгүй (Go v0.33.0).
+        if (_fallback is not null && (st is not { } on || !on.Revoked || ValRevocation.BenignTsaRevocation(on.RevokedAt ?? GoTime.Zero, on.Reason, GoTime.Zero)))
         {
             var fst = await _fallback.CertStatusAsync(cert, issuer, at, ct).ConfigureAwait(false);
-            if (st is null || fst.Revoked) st = fst;
+            if (st is not { } cur) st = fst;
+            else if (fst.Revoked && cur.Revoked) st = cur.AddRevocation(fst.RevokedAt ?? GoTime.Zero, fst.Reason);
+            else if (fst.Revoked) st = fst;
         }
         var res = st ?? new CertStatusResult(false, false, null);
         _cache[key] = res;
@@ -712,10 +775,10 @@ internal sealed class OnlineStatus : IStatusSource
             if (resp is null) continue;
             var rc = resp.Certificate;
             if (rc is not null && !ValCert.SameCertKey(rc, issuer) && !(!GoTime.Before(_now, rc.NotBeforeGo) && !GoTime.After(_now, rc.NotAfterGo))) continue;
-            if (resp.Status == "revoked") return new CertStatusResult(true, true, GoTime.FromPrecise(resp.RevokedAt!.Value));
+            if (resp.Status == "revoked") return new CertStatusResult(true, true, GoTime.FromPrecise(resp.RevokedAt!.Value), resp.Reason);
             if (!ValRevocation.OcspFreshAt(resp, _now, _now)) continue;
             if (resp.Status == "good") return new CertStatusResult(true, false, null);
-            return new CertStatusResult(false, false, null);
+            // unknown — хариугүйтэй адил: дараагийн URL, дараа нь CDP CRL, дараа нь DSS (Go v0.33.0, corpus v16).
         }
         return null;
     }
@@ -733,9 +796,11 @@ internal sealed class OnlineStatus : IStatusSource
             {
                 continue;
             }
-            if (crl is null || !ValRevocation.CrlFor(crl, cert, issuer)) continue;
-            if (ValRevocation.CrlListed(crl, cert) is { } t) return new CertStatusResult(true, true, t);
-            if (ValRevocation.FreshAt(crl.ThisUpdate, crl.NextUpdate, _now, _now)) return new CertStatusResult(true, false, null);
+            if (crl is null) continue;
+            var scope = ValRevocation.CrlScopeOf(crl, cert, issuer);
+            if (scope == CrlScope.OutOfScope) continue;
+            if (ValRevocation.CrlRevokedIn(crl, cert, scope) is { } rv) return new CertStatusResult(true, true, rv.Time, rv.Reason);
+            if (scope == CrlScope.Complete && ValRevocation.FreshAt(crl.ThisUpdate, crl.NextUpdate, _now, _now)) return new CertStatusResult(true, false, null);
         }
         return null;
     }

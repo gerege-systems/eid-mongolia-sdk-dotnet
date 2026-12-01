@@ -6,6 +6,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 using GeregeSystems.EidMongolia.Pades.Pdf;
+using GeregeSystems.EidMongolia.Pades.Validation;
 
 namespace GeregeSystems.EidMongolia.Pades.Crypto;
 
@@ -277,8 +278,9 @@ internal static class Ltv
     }
 
     /// <summary>
-    /// Go crlCovers: der нь c-ийн олгогчийн (нэр/AKI, гарын үсэг шалгасан) CRL, nextUpdate-тэй, одоо шинэлэг, c-г агуулаагүй.
-    /// c жагсаалтад байвал <see cref="CertificateRevokedException"/>.
+    /// Go crlCovers: der нь c-ийн олгогчийн (нэр/AKI, гарын үсэг шалгасан), хүрээ нь c-г бүрэн агуулсан
+    /// (<see cref="ValRevocation.CrlScopeOf"/>) CRL, nextUpdate-тэй, одоо шинэлэг, c-г агуулаагүй. c жагсаалтад байвал (delta /
+    /// onlySomeReasons CRL-д ч) <see cref="CertificateRevokedException"/>.
     /// </summary>
     private static bool CrlCovers(byte[] der, X509Certificate2 c, X509Certificate2 issuer, DateTimeOffset now)
     {
@@ -291,8 +293,20 @@ internal static class Ltv
         {
             return false;
         }
-        if (!Revocation.CrlFor(crl, c, issuer)) return false;
-        if (Revocation.CrlListed(crl, c)) throw new CertificateRevokedException(Revocation.CertRef(c));
-        return crl.NextUpdate is not null && Revocation.FreshAt(crl.ThisUpdate, crl.NextUpdate, now, now);
+        ValCrl? vcrl = ValRevocation.ParseCrl(der);
+        ValCert vc, vi;
+        try
+        {
+            vc = ValCert.Parse(c.RawData);
+            vi = ValCert.Parse(issuer.RawData);
+        }
+        catch (ValCertException)
+        {
+            return false;
+        }
+        if (vcrl is null) return false;
+        var scope = ValRevocation.CrlScopeOf(vcrl, vc, vi);
+        if (ValRevocation.CrlRevokedIn(vcrl, vc, scope) is not null) throw new CertificateRevokedException(Revocation.CertRef(c));
+        return scope == CrlScope.Complete && crl.NextUpdate is not null && Revocation.FreshAt(crl.ThisUpdate, crl.NextUpdate, now, now);
     }
 }

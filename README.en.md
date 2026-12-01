@@ -400,7 +400,7 @@ All errors are `EidPadesException`; branch on the (stable) `Code`, `Message` is 
 
 | `Code` | Wire code | Meaning |
 |---|---|---|
-| `PdfInvalid` | `PDF_INVALID` | The PDF cannot be parsed; structure too deep (nesting > 256) or an ObjStm cycle, `/Extends` > 64, `/Size` > 2^21, > 128 xref sections, xref stream `/W` `/Index` limits, ObjStm work > 1 GiB (PRECHECKS #2a/#2b) |
+| `PdfInvalid` | `PDF_INVALID` | The PDF cannot be parsed; structure too deep (nesting > 256) or an ObjStm cycle, `/Extends` > 64, `/Size` > 2^21, > 128 xref sections, xref stream `/W` `/Index` limits, object-stream work limits, `/Extends` on an object stream, predictor `/Columns` out of range (PRECHECKS #2a/#2b) |
 | `PdfEncrypted` | `PDF_ENCRYPTED` | Encrypted PDF |
 | `PdfLocked` | `PDF_LOCKED` | DocMDP P=1 — modification forbidden |
 | `PdfTooLarge` | `PDF_TOO_LARGE` | Larger than 9.75 MiB (input) / 10 MiB (output) |
@@ -457,7 +457,8 @@ pages are skipped by the docId of the verify page's link; in an unsigned documen
 
 Prepare's checks follow the order of the Go reference's `pades/PRECHECKS.md` (#2a/#2b structure, #4 `/Encrypt` reference
 or direct dictionary). In `CompleteAsync`, an OCSP response must carry the certificate's CertID (issuer name/key hash + serial), a CRL must be
-the issuer's (name, AKI = SKI, signature), and both must be fresh (thisUpdate ≤ now + 5 min; if there is no nextUpdate,
+the issuer's (name, AKI = SKI, signature) and cover the certificate (RFC 5280 §6.3.3 scope, see «Validating a PDF»), a delegated
+OCSP responder must be issued by the issuer with `id-kp-OCSPSigning` + `id-pkix-ocsp-nocheck` and be valid at producedAt, and both must be fresh (thisUpdate ≤ now + 5 min; if there is no nextUpdate,
 thisUpdate ≥ now − 24 h).
 
 **Revocation source order (by certificate role, not by host name):**
@@ -573,21 +574,37 @@ string json = rep.ToJson();
   shown only for unmodified (or signature-only extended) documents.
 - Revocation (certificates issued by eID 04/05): online — AIA OCSP, else CDP CRL (issuer signature, CertID); no answer or
   `Offline` → the document's DSS OCSP/CRL; evidence must be fresh at the validation time (the PAdES LTV 24 h rule, separate
-  from the RP OCSP checker's 48 h rule). None → `revocation_unavailable` (indeterminate).
+  from the RP OCSP checker's 48 h rule). None → `revocation_unavailable` (indeterminate). An online OCSP `unknown` counts
+  as no answer (next URL, then the CRL, then the DSS); `revoked` from any source wins.
+- CRL scope, OCSP responder, TSA (corpus v16, Go v0.33.0): a CRL counts only when it covers the certificate (RFC 5280
+  §6.3.3) — issuer has `cRLSign`; Issuing Distribution Point user-/CA-/attribute-only scopes are respected, a
+  distributionPoint name must match the certificate's CDP, indirect CRLs and unknown critical CRL / entry extensions are
+  not used; delta CRLs, `onlySomeReasons` and reasons-limited distribution points give `revoked` only, never `good`. A
+  delegated OCSP responder counts only when issued by the certificate's issuer, with `id-kp-OCSPSigning` and
+  `id-pkix-ocsp-nocheck`, valid at producedAt. The timestamp's TSA certificate is checked from the same sources at genTime
+  (any issuer): revoked strictly after genTime with affiliationChanged / superseded / cessationOfOperation → the timestamp
+  stays trusted; at/before genTime or any other reason → `timestamp_invalid` (the signature is judged at the check time);
+  undetermined → `revocation_unavailable`. DSS streams whose `/Length` / `/Filter` / `/DecodeParms` point into an object
+  stream, whose `/Filter` / `/DecodeParms` hold a reference, that use a predictor, or whose indirect `/Length` object is
+  larger than 4 KiB are not read (absent evidence); the same rule makes `Prepare` refuse such a seal stamp stream and
+  `CompleteAsync` not de-duplicate such an old DSS stream.
 - Errors (`EidPadesException.RawCode`): `PDF_TOO_LARGE` (> 10 MiB), `PDF_INVALID`, `PDF_ENCRYPTED` (/Encrypt — even with an
   empty password), `PDF_NO_SIGNATURE`, `PDF_TOO_MANY_SIGNATURES` (> 16), `REQUEST_INVALID` (Roots/Intermediates/Issuers do not parse).
 - Limits on attacker-controlled PDFs (the same as Go/TS — exceeding them gives `PDF_INVALID`): a structure check before
   parsing — nesting ≤ 256; ≤ 128 xref sections (a document with more than 128 incremental updates is `PDF_INVALID`); every
   xref stream `/W` entry 0…8 with a row width > 0, `/Index` start + count ≤ 2^21, ≤ 2^21 xref stream rows in total; a single
-  filter on xref and object streams; inflated xref + object streams ≤ 32 MiB together; object-stream lookup work (header pairs
-  × inflated length, summed) ≤ 1 GiB (an object stream with very many members is `PDF_INVALID`). Signatures: ≤ 32
+  filter on xref and object streams; inflated xref + object streams ≤ 32 MiB together; object-stream lookup work: Σ header
+  pairs² ≤ 2^25 (≤ 5 792 members in one object stream), Σ (decoded bytes to reach each member + 32 × compressed bytes) ≤ 2^33,
+  Σ pairs × max(decoded, compressed length) ≤ 2^30; no `/Extends` on a `/Type /ObjStm` stream named by the xref; a
+  `/DecodeParms` `/Columns` must be a direct integer 1…2^20 (xref streams 1…64) with no reference in `/Predictor`, `/Columns`
+  or a `/DecodeParms` array element, in any stream. Signatures: ≤ 32
   certificates per CMS or timestamp token, RSA ≤ 8192 bits, e ≤ 2^32−1, certificate/TSTInfo serial ≤ 160 bits (value) —
   otherwise that signature is `malformed_signature`; a SHA-1/MD5/MD2 SignerInfo signature algorithm is `weak_algorithm`. DSS:
   streams ≤ 1 MiB (≤ 64 each), ≤ 8 MiB decoded in total, a stream referenced twice is read once. Extra .NET safeguards (no
   effect on reports): the revision parser has recursion ≤ 64, ≤ 1,000,000 nodes, inflate ≤ 64 MiB, object numbers < 2^23; the
   reader has every FlateDecode stream ≤ 64 MiB, ≤ 256 MiB per open, recursion ≤ 512, and indexes an object stream's header
   once; chain building ≤ 100 attempts; OCSP answers ≤ 16 KiB, HTTP ≤ 4 MiB, 10 s.
-- Conformance: `testdata/pades-validate` = Go `9f68390` `pades/testdata/validate` (corpus v15, 80 cases; + the golden files
+- Conformance: `testdata/pades-validate` = Go `571b39d` (v0.33.0) `pades/testdata/validate` (corpus v16, 112 cases; + the golden files
   it references) (`./build/sync-validate.sh`, CI `validate-sync`); every case's report is deep-equal to Go's
   (`ValidatePdfCorpusTests`).
 

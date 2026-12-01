@@ -30,9 +30,18 @@ internal sealed record PdfStream(PdfDict Header, ObjPtr Ptr, long Offset);
 internal sealed record ObjDef(ObjPtr Ptr, object? Obj);
 
 /// <summary>Задлагчийн алдаа (Go-д panic/error) — API-ийн хил дээр PDF_INVALID болно.</summary>
-internal sealed class PdfFormatException : Exception
+internal class PdfFormatException : Exception
 {
     public PdfFormatException(string message, Exception? inner = null) : base(message, inner) { }
+}
+
+/// <summary>
+/// Нэг баримтын ажлын төсөв хэтэрсэн (<see cref="PdfDocument.MaxDocInflate"/>; Go pdfwork.LimitError) — задлагчийн алдаа шиг
+/// PDF_INVALID, гэхдээ «уншигдахгүй объект» гэж алгасахгүй (Structure.CheckObjStmIds fail-closed).
+/// </summary>
+internal sealed class PdfWorkLimitException : PdfFormatException
+{
+    public PdfWorkLimitException(string message) : base(message) { }
 }
 
 internal static class Latin1

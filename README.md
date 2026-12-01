@@ -393,7 +393,7 @@ string body = JsonSerializer.Serialize(reg);
 
 | `Code` | Код | Утга |
 |---|---|---|
-| `PdfInvalid` | `PDF_INVALID` | PDF задрахгүй; бүтэц хэт гүн (давхарлалт > 256) эсвэл ObjStm мөчлөг, `/Extends` > 64, `/Size` > 2^21, xref хэсэг > 128, xref stream-ийн `/W` `/Index` хязгаар, ObjStm-ийн ажил > 1 GiB (PRECHECKS #2a/#2b) |
+| `PdfInvalid` | `PDF_INVALID` | PDF задрахгүй; бүтэц хэт гүн (давхарлалт > 256) эсвэл ObjStm мөчлөг, `/Extends` > 64, `/Size` > 2^21, xref хэсэг > 128, xref stream-ийн `/W` `/Index` хязгаар, ObjStm-ийн ажлын хязгаар, ObjStm-ийн `/Extends`, predictor-ийн `/Columns` хязгаараас гадуур (PRECHECKS #2a/#2b) |
 | `PdfEncrypted` | `PDF_ENCRYPTED` | Шифрлэгдсэн PDF |
 | `PdfLocked` | `PDF_LOCKED` | DocMDP P=1 — өөрчлөхийг хориглосон |
 | `PdfTooLarge` | `PDF_TOO_LARGE` | 9.75 MiB (оролт) / 10 MiB (гаралт)-аас их |
@@ -450,7 +450,8 @@ var prepared = EidPades.Prepare(pdf, opts with
 
 Prepare-ийн шалгуурууд нь Go reference-ийн `pades/PRECHECKS.md`-ийн дарааллаар (#2a/#2b бүтэц, #4 `/Encrypt` лавлагаа
 эсвэл шууд толь). `CompleteAsync`-ийн OCSP нь гэрчилгээний CertID (олгогчийн нэр/түлхүүрийн hash + serial)-тай, CRL нь
-олгогчийнх (нэр, AKI = SKI, гарын үсэг) байх ба аль аль нь шинэлэг (thisUpdate ≤ одоо + 5 мин; nextUpdate-гүй бол
+олгогчийнх (нэр, AKI = SKI, гарын үсэг) бөгөөд гэрчилгээг хамарсан (RFC 5280 §6.3.3, «PDF шалгах»-ыг үз), delegated OCSP responder нь
+олгогчийн гаргасан, `id-kp-OCSPSigning` + `id-pkix-ocsp-nocheck`-тэй, producedAt-д хүчинтэй байх ба аль аль нь шинэлэг (thisUpdate ≤ одоо + 5 мин; nextUpdate-гүй бол
 thisUpdate ≥ одоо − 24 ц) байна.
 
 **Цуцлалтын эх сурвалжийн дараалал (гэрчилгээний үүргээр, хостын нэрээр биш):**
@@ -564,20 +565,34 @@ string json = rep.ToJson();
   `modified_after_signing`). `platform_attested` нэр зөвхөн өөрчлөгдөөгүй (эсвэл зөвхөн гарын үсгээр өргөтгөсөн) баримтад.
 - Цуцлалт (eID-ийн 04/05-ийн гэрчилгээнд): онлайн — AIA OCSP, эс бөгөөс CDP CRL (олгогчийн гарын үсэг, CertID); хариугүй
   эсвэл `Offline` бол баримтын DSS-ийн OCSP/CRL; нотолгоо шалгах цагт шинэлэг байх ёстой (PAdES LTV-ийн 24 цагийн дүрэм,
-  RP-ийн OCSP шалгагчийн 48 цагийн дүрмээс тусдаа). Аль нь ч үгүй бол `revocation_unavailable` (indeterminate).
+  RP-ийн OCSP шалгагчийн 48 цагийн дүрмээс тусдаа). Аль нь ч үгүй бол `revocation_unavailable` (indeterminate). Онлайн OCSP
+  `unknown` нь хариугүйтэй адил (дараагийн URL, дараа нь CRL, дараа нь DSS); аль ч эх сурвалжийн `revoked` давамгайлна.
+- CRL-ийн хүрээ, OCSP responder, TSA (корпус v16, Go v0.33.0): CRL нь гэрчилгээг хамарсан үед л тооцогдоно (RFC 5280
+  §6.3.3) — олгогч `cRLSign`-тэй; Issuing Distribution Point-ийн user/CA/attribute-only хүрээг баримтална, distributionPoint
+  нэр гэрчилгээний CDP-тэй таарна, indirect CRL ба үл мэдэх critical (CRL эсвэл мөрийн) өргөтгөлтэй CRL ашиглагдахгүй; delta
+  CRL, `onlySomeReasons`, reasons-аар хязгаарлагдсан DP зөвхөн `revoked`, хэзээ ч `good` биш. Delegated OCSP responder нь
+  гэрчилгээний олгогчийн гаргасан, `id-kp-OCSPSigning` ба `id-pkix-ocsp-nocheck`-тэй, producedAt-д хүчинтэй үед л. Цагийн
+  тэмдгийн TSA гэрчилгээг ижил эх сурвалжаас genTime-д (ямар ч олгогч) шалгана: genTime-аас ХОЙШ affiliationChanged /
+  superseded / cessationOfOperation-оор цуцлагдсан → цагийн тэмдэг итгэмжлэгдсэн хэвээр; genTime-д / өмнө эсвэл бусад
+  шалтгаан → `timestamp_invalid` (гарын үсгийг шалгах цагаар); тогтоогдоогүй → `revocation_unavailable`. `/Length` / `/Filter` /
+  `/DecodeParms` нь object stream руу заасан, `/Filter` / `/DecodeParms`-д лавлагаатай, predictor-тэй, эсвэл шууд бус
+  `/Length` объект нь 4 KiB-аас их DSS stream-ийг уншихгүй (нотолгоо алга); ижил дүрмээр `Prepare` ийм дардасны stream-ийг
+  татгалзаж, `CompleteAsync` ийм хуучин DSS stream-ийг давхардлаар танихгүй.
 - Алдаа (`EidPadesException.RawCode`): `PDF_TOO_LARGE` (> 10 MiB), `PDF_INVALID`, `PDF_ENCRYPTED` (/Encrypt — хоосон нууц
   үгтэй ч), `PDF_NO_SIGNATURE`, `PDF_TOO_MANY_SIGNATURES` (> 16), `REQUEST_INVALID` (Roots/Intermediates/Issuers задрахгүй).
 - Халдагчийн PDF-ийн хязгаар (Go/TS-тэй ижил — хэтэрвэл `PDF_INVALID`): задлахаас өмнө бүтцийн шалгалт — давхарлалт ≤ 256;
   xref хэсэг ≤ 128 (128-аас олон incremental update-тэй баримт `PDF_INVALID`); xref stream-ийн `/W` элемент бүр 0…8, мөрийн
   урт > 0, `/Index` start + count ≤ 2^21, бүх xref stream-ийн мөр ≤ 2^21; xref stream / ObjStm-д ганц шүүлтүүр; задалсан xref
-  stream + ObjStm нийт ≤ 32 MiB; ObjStm-ийн гишүүн хайлтын ажил (толгойн хос × задалсан урт, нийлбэр) ≤ 1 GiB (маш олон
-  гишүүнтэй ObjStm `PDF_INVALID`). Гарын үсэг: CMS ба цагийн тэмдгийн токен бүрд ≤ 32 гэрчилгээ, RSA ≤ 8192 бит, e ≤ 2^32−1,
+  stream + ObjStm нийт ≤ 32 MiB; ObjStm-ийн гишүүн хайлтын ажил: Σ толгойн хос² ≤ 2^25 (нэг ObjStm-д ≤ 5 792 гишүүн), Σ
+  (гишүүн бүрийг олохын тулд задлах байт + 32 × шахсан байт) ≤ 2^33, Σ хос × max(задалсан, шахсан урт) ≤ 2^30; xref-ийн заасан
+  `/Type /ObjStm` stream-д `/Extends` үгүй; ямар ч stream-ийн `/DecodeParms` `/Columns` шууд бүхэл 1…2^20 (xref stream-д
+  1…64), `/Predictor`, `/Columns`, `/DecodeParms` массивын элемент лавлагаа биш. Гарын үсэг: CMS ба цагийн тэмдгийн токен бүрд ≤ 32 гэрчилгээ, RSA ≤ 8192 бит, e ≤ 2^32−1,
   гэрчилгээ/TSTInfo-ийн serial ≤ 160 бит (утга) — хэтэрвэл тэр гарын үсэг `malformed_signature`; SHA-1/MD5/MD2-той SignerInfo
   гарын үсгийн алгоритм `weak_algorithm`. DSS: stream ≤ 1 MiB (≤ 64 ширхэг), тайлсан нийт ≤ 8 MiB, давхар заасан stream-ийг нэг
   удаа. .NET-ийн нэмэлт хамгаалалт (тайланд нөлөөгүй): revision-ийн задлагчид рекурс ≤ 64, нийт ≤ 1 000 000 зангилаа, inflate
   ≤ 64 MiB, объектын дугаар < 2^23; уншигчид FlateDecode тус бүр ≤ 64 MiB, нэг нээлтэд нийт ≤ 256 MiB, рекурс ≤ 512; ObjStm-ийн
   толгойг нэг удаа индексжүүлнэ; гинжийн угсралт ≤ 100 оролдлого; OCSP хариу ≤ 16 KiB, HTTP ≤ 4 MiB, 10 с.
-- Conformance: `testdata/pades-validate` = Go `9f68390`-ийн `pades/testdata/validate` (корпус v15, 80 тохиолдол; + заасан
+- Conformance: `testdata/pades-validate` = Go `571b39d` (v0.33.0)-ийн `pades/testdata/validate` (корпус v16, 112 тохиолдол; + заасан
   golden файлууд) (`./build/sync-validate.sh`, CI `validate-sync`); тохиолдол бүрийн тайланг Go-ийнхтэй deep-equal
   (`ValidatePdfCorpusTests`).
 
