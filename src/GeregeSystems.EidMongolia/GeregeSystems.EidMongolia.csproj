@@ -25,7 +25,7 @@
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <!-- core / Pades / AspNetCore нэг хувилбартай (lockstep). -->
-    <Version>0.18.2</Version>
+    <Version>0.19.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
