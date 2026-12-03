@@ -592,7 +592,7 @@ string json = rep.ToJson();
   удаа. .NET-ийн нэмэлт хамгаалалт (тайланд нөлөөгүй): revision-ийн задлагчид рекурс ≤ 64, нийт ≤ 1 000 000 зангилаа, inflate
   ≤ 64 MiB, объектын дугаар < 2^23; уншигчид FlateDecode тус бүр ≤ 64 MiB, нэг нээлтэд нийт ≤ 256 MiB, рекурс ≤ 512; ObjStm-ийн
   толгойг нэг удаа индексжүүлнэ; гинжийн угсралт ≤ 100 оролдлого; OCSP хариу ≤ 16 KiB, HTTP ≤ 4 MiB, 10 с.
-- Conformance: `testdata/pades-validate` = Go `571b39d` (v0.33.0)-ийн `pades/testdata/validate` (корпус v16, 112 тохиолдол; + заасан
+- Conformance: `testdata/pades-validate` = Go `37fe99c` (v0.33.0-ийн дараах main)-ийн `pades/testdata/validate` (корпус v17, 124 тохиолдол; + заасан
   golden файлууд) (`./build/sync-validate.sh`, CI `validate-sync`); тохиолдол бүрийн тайланг Go-ийнхтэй deep-equal
   (`ValidatePdfCorpusTests`).
 

@@ -16,7 +16,7 @@ namespace GeregeSystems.EidMongolia.Pades.Tests;
 /// <summary>
 /// Go reference v0.33.0 (validate corpus v16)-ийн дүрмүүд нэгж түвшинд: CRL-ийн хүрээ (RFC 5280 §6.3.3), delegated OCSP
 /// responder, цуцлалтын нэгтгэл ба TSA-ийн benign шалтгаан, predictor /Columns ба ObjStm-ийн хязгаар, /Extends, StreamGuard,
-/// xref хүснэгтийн сийрэг цуглуулалт. Баримтын түвшний тайлан — ValidatePdfCorpusTests (112 тохиолдол).
+/// xref хүснэгтийн сийрэг цуглуулалт. Баримтын түвшний тайлан — ValidatePdfCorpusTests (корпус v17, 124 тохиолдол).
 /// </summary>
 public class ValidatorV16Tests
 {
