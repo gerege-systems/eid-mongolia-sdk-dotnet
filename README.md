@@ -535,8 +535,8 @@ File.WriteAllBytes("sealed.pdf", done.Pdf);
 
 ## PDF шалгах (`EidPades.ValidatePdfAsync`)
 
-Гарын үсэгтэй / тамгалсан PDF-ийг бүрэн шалгана — Go `pades.ValidatePDF`, TS `validatePdf` ба CA-ийн `POST /v3/validate/pdf`-тэй
-**ижил дүрэм, ижил JSON тайлан** (`PdfReport.ToJson()`; CA-ийн бүртгэлийн `session_id` / `doc_id` / `on_behalf_of_*` /
+Гарын үсэгтэй / тамгалсан PDF-ийг бүрэн шалгана — Go `pades.ValidatePDF`, TS `validatePdf`-тэй
+**ижил дүрэм, ижил JSON тайлан** (`PdfReport.ToJson()`; eID-ийн бүртгэлийн `session_id` / `doc_id` / `on_behalf_of_*` /
 `stamp_lookup` байхгүй). Баримт хаашаа ч илгээгдэхгүй — онлайн цуцлалтад зөвхөн гэрчилгээний serial (OCSP хүсэлт) явна.
 
 ```csharp

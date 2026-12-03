@@ -528,8 +528,8 @@ File.WriteAllBytes("sealed.pdf", done.Pdf);
 
 ## 验证 PDF（`EidPades.ValidatePdfAsync`）
 
-完整验证已签名或已盖章的 PDF——与 Go `pades.ValidatePDF`、TS `validatePdf` 及 CA 的 `POST /v3/validate/pdf` **规则相同、JSON
-报告相同**（`PdfReport.ToJson()`；不含 CA 登记字段 `session_id` / `doc_id` / `on_behalf_of_*` / `stamp_lookup`）。文档不会被发送到任何
+完整验证已签名或已盖章的 PDF——与 Go `pades.ValidatePDF`、TS `validatePdf` **规则相同、JSON
+报告相同**（`PdfReport.ToJson()`；不含 eID 登记字段 `session_id` / `doc_id` / `on_behalf_of_*` / `stamp_lookup`）。文档不会被发送到任何
 地方——在线吊销检查只发送证书序列号（OCSP 请求）。
 
 ```csharp

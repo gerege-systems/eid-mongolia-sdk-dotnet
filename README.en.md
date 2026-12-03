@@ -542,8 +542,8 @@ File.WriteAllBytes("sealed.pdf", done.Pdf);
 
 ## Validating a PDF (`EidPades.ValidatePdfAsync`)
 
-Full validation of a signed or sealed PDF — **the same rules and the same JSON report** as Go `pades.ValidatePDF`, TS
-`validatePdf` and the CA's `POST /v3/validate/pdf` (`PdfReport.ToJson()`; without the CA-registry fields `session_id` /
+Full validation of a signed or sealed PDF — **the same rules and the same JSON report** as Go `pades.ValidatePDF` and TS
+`validatePdf` (`PdfReport.ToJson()`; without the eID-registry fields `session_id` /
 `doc_id` / `on_behalf_of_*` / `stamp_lookup`). The document is never sent anywhere — online revocation sends only the
 certificate serial (an OCSP request).
 

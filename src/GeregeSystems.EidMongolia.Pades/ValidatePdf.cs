@@ -36,7 +36,7 @@ public sealed record ValidatePdfOptions
     public HttpClient? HttpClient { get; init; }
 }
 
-/// <summary>Баримтын тайлан (CA <c>POST /v3/validate/pdf</c>-ийн JSON; Go <c>pades.Report</c>, TS <c>PdfReport</c>).</summary>
+/// <summary>Баримтын тайлан (JSON; Go <c>pades.Report</c>, TS <c>PdfReport</c>-тэй ижил).</summary>
 public sealed class PdfReport
 {
     internal PdfReport()
@@ -308,8 +308,8 @@ public sealed class LtvInfo
 public static partial class EidPades
 {
     /// <summary>
-    /// PDF доторх бүх PAdES/CMS гарын үсгийг шалгана (Go <c>pades.ValidatePDF</c>, TS <c>validatePdf</c>; CA-ийн
-    /// <c>/v3/validate/pdf</c>-тэй ижил дүрэм ба JSON тайлан): ByteRange/messageDigest-ийн бүрэн бүтэн байдал, CMS гарын үсэг,
+    /// PDF доторх бүх PAdES/CMS гарын үсгийг шалгана (Go <c>pades.ValidatePDF</c>, TS <c>validatePdf</c>-тэй
+    /// ижил дүрэм ба JSON тайлан): ByteRange/messageDigest-ийн бүрэн бүтэн байдал, CMS гарын үсэг,
     /// гинж (үндэсний Root CA хүртэл; X509Chain биш — платформ бүрд ижил), KU/EKU, хугацаа, RFC 3161 цагийн тэмдэг, гарын үсгийн
     /// дараах revision (modified_after_signing; харагдах гарын үсэг — APPEARANCE_SPEC §5/§6), LTV, гэрчилгээний түвшин.
     /// Баримт хаашаа ч илгээгдэхгүй — онлайн цуцлалтад зөвхөн гэрчилгээний serial (OCSP) явна.
