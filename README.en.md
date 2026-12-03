@@ -604,7 +604,7 @@ string json = rep.ToJson();
   effect on reports): the revision parser has recursion ≤ 64, ≤ 1,000,000 nodes, inflate ≤ 64 MiB, object numbers < 2^23; the
   reader has every FlateDecode stream ≤ 64 MiB, ≤ 256 MiB per open, recursion ≤ 512, and indexes an object stream's header
   once; chain building ≤ 100 attempts; OCSP answers ≤ 16 KiB, HTTP ≤ 4 MiB, 10 s.
-- Conformance: `testdata/pades-validate` = Go `571b39d` (v0.33.0) `pades/testdata/validate` (corpus v16, 112 cases; + the golden files
+- Conformance: `testdata/pades-validate` = Go `37fe99c` (main after v0.33.0) `pades/testdata/validate` (corpus v17, 124 cases; + the golden files
   it references) (`./build/sync-validate.sh`, CI `validate-sync`); every case's report is deep-equal to Go's
   (`ValidatePdfCorpusTests`).
 

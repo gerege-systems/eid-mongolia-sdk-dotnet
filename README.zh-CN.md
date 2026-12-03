@@ -578,7 +578,7 @@ string json = rep.ToJson();
   SHA-1/MD5/MD2 时为 `weak_algorithm`。DSS：流 ≤ 1 MiB（每类 ≤ 64 个），解码合计 ≤ 8 MiB，被重复引用的流只读取一次。.NET 额外
   防护（不影响报告）：修订解析器递归 ≤ 64、节点 ≤ 1,000,000、解压 ≤ 64 MiB、对象号 < 2^23；读取器每个 FlateDecode 流 ≤ 64 MiB、
   每次打开合计 ≤ 256 MiB、递归 ≤ 512，对象流头部只建立一次索引；证书链构建 ≤ 100 次尝试；OCSP 响应 ≤ 16 KiB，HTTP ≤ 4 MiB、10 秒。
-- 一致性：`testdata/pades-validate` = Go `571b39d`（v0.33.0）的 `pades/testdata/validate`（语料 v16，112 个用例；及其引用的 golden 文件）
+- 一致性：`testdata/pades-validate` = Go `37fe99c`（v0.33.0 之后的 main）的 `pades/testdata/validate`（语料 v17，124 个用例；及其引用的 golden 文件）
   （`./build/sync-validate.sh`，CI `validate-sync`）；每个用例的报告与 Go 的报告深度相等（`ValidatePdfCorpusTests`）。
 
 ## 与 Go / TS 的功能对比

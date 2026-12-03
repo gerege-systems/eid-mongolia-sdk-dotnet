@@ -82,8 +82,8 @@ public class ValidatePdfCorpusTests
                 Assert.True(sums.ContainsKey(rel) || sums.ContainsKey("validate/" + rel), "manifest-ийн файл SHA256SUMS-д алга: " + rel);
             }
         }
-        Assert.Equal(16, Manifest.GetProperty("version").GetInt32());
-        Assert.Equal(112, Manifest.GetProperty("cases").GetArrayLength());
+        Assert.Equal(17, Manifest.GetProperty("version").GetInt32());
+        Assert.Equal(124, Manifest.GetProperty("cases").GetArrayLength());
     }
 
     /// <summary>Корпусын HTTP replay (TS validate-golden.test.ts-ийн fetch-тэй ижил түлхүүр).</summary>
