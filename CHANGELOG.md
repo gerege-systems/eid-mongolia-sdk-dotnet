@@ -2,6 +2,49 @@
 
 Бүх өөрчлөлт `changelog.d/`-ээр орж, release бүрд энд нэгтгэгдэнэ.
 
+## 0.19.1 — 2026-12-04
+
+Patch release: `WaitForResultAsync` / `EidQrClient.ResultAsync` retry a cut long-poll (CA HA); validate corpus v17. No API change.
+
+### Docs — no reference to the CA's `/v3/validate/pdf`
+
+- **What:** READMEs (mn, en, zh-CN) and the XML docs of `EidPades.ValidatePdfAsync` / `PdfReport` no longer point RPs to the
+  CA's `POST /v3/validate/pdf`; the report is described as the same JSON as the Go / TS SDKs.
+- **Why:** the CA removed the public endpoint on 2026-12-03.
+- **Scope:** docs/comments only — no code, API or version change.
+- **Checked:** diff review, `git grep validate/pdf` (remaining: internal port notes, test-corpus README, CHANGELOG history).
+
+### Tests — validate conformance corpus v17 (124 cases)
+
+- **What:** the vendored Go `pades/testdata/validate` corpus moves to v17 (Go eid-mongolia-sdk-go PR #90): 12 new
+  unsigned cases — object-stream containers whose `/Length`, `/Filter` or `/DecodeParms` points into themselves, a
+  container listed inside itself, two containers pointing into each other, an xref stream whose PNG predictor data is
+  cut short or has a bad row tag, `/Columns 0` on a zlib bomb, xref `/W [0 0 0]`, a row total of 2^21 + 1, object
+  number 2^23 (all `PDF_INVALID`), and 20 000 dictionaries referencing one 4 MiB member (`PDF_NO_SIGNATURE`). Every
+  earlier case is unchanged.
+- **Why:** pins the PDF reader hardening (gerege-systems/pdf v0.1.5) across the Go, TS, Java and .NET SDKs and the CA.
+- **Scope:** test fixtures and the corpus pin only.
+- **Checked:** CI (the validate corpus test, the fixture sync check).
+
+### Fixed — `Session.WaitForResultAsync` and `EidQrClient.ResultAsync` survive a cut long-poll (CA HA)
+
+- **What:** when a `GET /session/{id}` long-poll fails with an `EidNetworkException` (connection cut, timeout) or an HTTP
+  5xx `EidApiException` (502/503/504 especially), `WaitForResultAsync` now polls again after an exponential backoff with
+  jitter — d = min(5 s, 0.5 s·2^(n−1)) for the n-th consecutive failure, waiting a random [d/2, d] — instead of throwing
+  at once. The retries stay inside the wait's deadline (`MaxWait` / `ExpiresAt` + grace / discovery `sessionTtl`): when
+  the next wait would reach it, the last error is thrown. The `CancellationToken` ends the wait at once
+  (`OperationCanceledException`). 4xx (404 session not found, 400, 401, 403) and every other error are thrown without a
+  retry; a COMPLETE result returns as before. `EidQrClient.ResultAsync` («My QR») applies the same rule to its own
+  long-poll (`NETWORK_ERROR`, HTTP 5xx, a connection cut while reading the body); 410 `QR_PRESENTATION_GONE` and other 4xx
+  are not retried. `PollAsync` / `CheckAsync` (one call) are unchanged. No API change.
+- **Why:** the CA runs two app instances behind the proxy since 2026-12-03; when the instance behind a connection changes,
+  the long-poll is cut and the RP saw a hard error in the middle of a session the citizen was still answering.
+- **Where:** `src/GeregeSystems.EidMongolia/Session.cs`, `src/GeregeSystems.EidMongolia/Qr/EidQrClient.cs`,
+  `tests/GeregeSystems.EidMongolia.Tests/{SessionTests,QrTests}.cs`.
+- **Checked:** CI (`WaitRetriesCutConnection`, `WaitRetries5xx`, `WaitDoesNotRetry4xx`, `WaitRetryStopsAtDeadline`,
+  `WaitRetryHonoursCancellation`, `PollBackoffIsBoundedWithJitter`, `ResultRetriesCutConnectionAnd5xx`,
+  `ResultDoesNotRetry4xxAndStopsAtDeadline`). Same rule as Go eid-mongolia-sdk-go, TS and Java.
+
 ## 0.19.0 — 2026-12-02
 
 **Гол өөрчлөлт:** PDF гарын үсгийн шалгалт (`ValidatePdfAsync`) ба PDF-ийн бүтцийн шалгалт Go reference v0.33.0-тэй ижил
