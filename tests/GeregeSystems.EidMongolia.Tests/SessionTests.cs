@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -254,6 +255,89 @@ public class SessionTests
         var r = await c.Session.WaitForResultAsync("x", new WaitOptions { ExpiresAt = Rig.T0 - TimeSpan.FromMinutes(5) });
         Assert.Equal("TIMEOUT", r.EndResult);
         Assert.Equal("/session/x?timeoutMs=1000", Assert.Single(h.Requests).PathAndQuery);
+    }
+
+    // CA HA (хоёр instance): long-poll тасрах / 5xx → WaitForResultAsync давтана; 4xx, хугацаа дуусалт → алдаа (Go
+    // session_retry_test.go).
+    private const string CompleteOk = "{\"state\":\"COMPLETE\",\"result\":{\"endResult\":\"OK\"}}";
+
+    private static (EidClient Client, Recorder Http, ManualClock Clock) Sequence(params Func<HttpResponseMessage>[] steps)
+    {
+        var n = 0;
+        return Rig.Create(_ => steps[Math.Min(Interlocked.Increment(ref n) - 1, steps.Length - 1)]());
+    }
+
+    private static HttpResponseMessage Cut() => throw new HttpRequestException("connection reset", new System.IO.IOException("other side closed"));
+
+    [Fact]
+    public async Task WaitRetriesCutConnection()
+    {
+        var (c, h, _) = Sequence(Cut, () => Rig.Json(200, CompleteOk));
+        var r = await c.Session.WaitForResultAsync("s1", new WaitOptions { MaxWait = TimeSpan.FromSeconds(20), ServerPoll = TimeSpan.FromSeconds(1) });
+        Assert.Equal(SessionStates.Complete, r.State);
+        Assert.Equal(2, h.Requests.Count);
+    }
+
+    [Fact]
+    public async Task WaitRetries5xx()
+    {
+        var (c, h, _) = Sequence(() => Rig.Json(503, "{\"error\":\"unavailable\"}"), () => Rig.Json(502, ""), () => Rig.Json(200, CompleteOk));
+        var r = await c.Session.WaitForResultAsync("s1", new WaitOptions { MaxWait = TimeSpan.FromSeconds(20), ServerPoll = TimeSpan.FromSeconds(1) });
+        Assert.Equal(SessionStates.Complete, r.State);
+        Assert.Equal(3, h.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(404)]
+    [InlineData(400)]
+    [InlineData(401)]
+    [InlineData(403)]
+    public async Task WaitDoesNotRetry4xx(int status)
+    {
+        var (c, h, _) = Sequence(() => Rig.Json(status, "{\"error\":\"x\"}"), () => Rig.Json(200, CompleteOk));
+        var e = await Assert.ThrowsAnyAsync<EidException>(() =>
+            c.Session.WaitForResultAsync("s1", new WaitOptions { MaxWait = TimeSpan.FromSeconds(20) }));
+        Assert.Equal(status, e.Status);
+        Assert.Single(h.Requests);
+    }
+
+    /// <summary>Хугацаа дуустал 503 → сүүлчийн алдаа; fake цаг poll бүрд 3 с урагшилна (MaxWait 5 с → 2 poll).</summary>
+    [Fact]
+    public async Task WaitRetryStopsAtDeadline()
+    {
+        ManualClock? clock = null;
+        var (c, h, ck) = Rig.Create(_ =>
+        {
+            clock!.Now += TimeSpan.FromSeconds(3);
+            return Rig.Json(503, "{}");
+        });
+        clock = ck;
+        var e = await Assert.ThrowsAsync<EidApiException>(() =>
+            c.Session.WaitForResultAsync("s1", new WaitOptions { MaxWait = TimeSpan.FromSeconds(5), ServerPoll = TimeSpan.FromSeconds(1) }));
+        Assert.Equal(503, e.Status);
+        Assert.Equal(2, h.Requests.Count);
+    }
+
+    [Fact]
+    public async Task WaitRetryHonoursCancellation()
+    {
+        var (c, _, _) = Rig.Create(503, "{}");
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            c.Session.WaitForResultAsync("s1", new WaitOptions { MaxWait = TimeSpan.FromSeconds(30), ServerPoll = TimeSpan.FromSeconds(1) }, cts.Token));
+    }
+
+    [Fact]
+    public void PollBackoffIsBoundedWithJitter()
+    {
+        foreach (var (n, ms) in new[] { (1, 500), (2, 1000), (3, 2000), (4, 4000), (5, 5000), (60, 5000) })
+        {
+            for (var i = 0; i < 50; i++)
+            {
+                var w = SessionService.PollBackoff(n);
+                Assert.InRange(w, TimeSpan.FromMilliseconds(ms / 2), TimeSpan.FromMilliseconds(ms));
+            }
+        }
     }
 
     [Fact]

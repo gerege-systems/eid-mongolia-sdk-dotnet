@@ -510,6 +510,9 @@ public class QrTests
         public JsonObject? StartBody;
         public string State = "OK";
         public Func<string, string>? MakeJws;
+        /// <summary>Session poll-ийн өмнөх түр алдаанууд (дарааллаар): "CUT" = холболт тасарсан, бусад нь HTTP статус.</summary>
+        public Queue<string> Flaky = new();
+        public int SessionPolls;
 
         private static HttpResponseMessage Json(HttpStatusCode s, JsonNode body) =>
             new(s) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
@@ -537,6 +540,15 @@ public class QrTests
             if (path == "/session/" + Sid)
             {
                 Assert.Contains("timeoutMs=", r.RequestUri.Query, StringComparison.Ordinal);
+                SessionPolls++;
+                if (Flaky.TryDequeue(out var f))
+                {
+                    if (f == "CUT")
+                    {
+                        throw new HttpRequestException("connection reset", new IOException("other side closed"));
+                    }
+                    return Error(int.Parse(f, System.Globalization.CultureInfo.InvariantCulture), "UNAVAILABLE");
+                }
                 switch (State)
                 {
                     case "RUNNING":
@@ -678,6 +690,38 @@ public class QrTests
         Assert.Equal(status, e.HttpStatus);
         if (state == "REFUSED") Assert.Equal("USER_REFUSED", e.EndResult);
         Assert.Equal(code, (await Assert.ThrowsAsync<EidQrException>(() => c.CheckAsync(s))).Code);
+    }
+
+    /// <summary>CA HA: long-poll тасрах / 5xx → ResultAsync хугацаа дотор дахин poll хийнэ (SessionService-тэй ижил дүрэм).</summary>
+    [Fact]
+    public async Task ResultRetriesCutConnectionAnd5xx()
+    {
+        var (api, c) = Client();
+        var s = await c.StartAsync(new QrStartRequest("EIDMN-QR1:" + Tok));
+        api.State = "OK";
+        api.Flaky = new Queue<string>(new[] { "CUT", "503", "502" });
+        var r = await c.ResultAsync(s, TimeSpan.FromSeconds(30));
+        Assert.Equal(Etsi, r.Signer.Etsi);
+        Assert.Equal(4, api.SessionPolls);
+    }
+
+    [Fact]
+    public async Task ResultDoesNotRetry4xxAndStopsAtDeadline()
+    {
+        var (api, c) = Client();
+        var s = await c.StartAsync(new QrStartRequest("EIDMN-QR1:" + Tok));
+        api.Flaky = new Queue<string>(new[] { "404" });
+        var e = await Assert.ThrowsAsync<EidQrException>(() => c.ResultAsync(s, TimeSpan.FromSeconds(30)));
+        Assert.Equal(404, e.HttpStatus);
+        Assert.Equal(1, api.SessionPolls);
+
+        api.SessionPolls = 0;
+        api.Flaky = new Queue<string>(Enumerable.Repeat("503", 100));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        e = await Assert.ThrowsAsync<EidQrException>(() => c.ResultAsync(s, TimeSpan.FromMilliseconds(1500)));
+        Assert.Equal(503, e.HttpStatus);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), sw.Elapsed.ToString());
+        Assert.True(api.SessionPolls >= 2);
     }
 
     [Fact]
