@@ -72,6 +72,12 @@ public sealed class SessionService
     /// үз). Хугацаа дуустал COMPLETE болоогүй бол сүүлчийн (RUNNING) үр дүнг АЛДААГҮЙ буцаана — дуудагч EndResult == ""-ийг
     /// TIMEOUT мэт боловсруулна. COMPLETE ч OK биш үр дүн (USER_REFUSED г.м.) мөн алдаагүй буцна —
     /// <see cref="EnsureCompleteOk"/> эсвэл validator <see cref="EidSessionFailedException"/> болгоно.
+    /// <para>
+    /// Long-poll тасарвал (CA-ийн HA: холболтын ард instance солигдох) — <see cref="EidNetworkException"/> (сүлжээ, timeout)
+    /// эсвэл HTTP 5xx <see cref="EidApiException"/> — poll-ийг exponential backoff + jitter-тэйгээр (0.5 с-ээс 5 с хүртэл)
+    /// дахин хийнэ; хүлээлт дуусах мөчөөс хэтрэх бол сүүлчийн алдааг шиднэ. 4xx (404 session алга, 401/403, 400) болон бусад
+    /// алдааг давтахгүй; <paramref name="ct"/> цуцлагдвал <see cref="OperationCanceledException"/>.
+    /// </para>
     /// </summary>
     public async Task<SessionResult> WaitForResultAsync(string sessionId, WaitOptions? options = null, CancellationToken ct = default)
     {
@@ -79,6 +85,7 @@ public sealed class SessionService
         var poll = options.ServerPoll is { } p && p > TimeSpan.Zero ? p : DefaultServerPoll;
         var deadline = await WaitDeadlineAsync(options, ct).ConfigureAwait(false);
         var last = new SessionResult { State = SessionStates.Running };
+        var failures = 0;
         while (true)
         {
             var remaining = deadline - _c.Clock.GetUtcNow();
@@ -86,13 +93,45 @@ public sealed class SessionService
             {
                 return last;
             }
-            var r = await PollAsync(sessionId, Max(TimeSpan.FromSeconds(1), Min(poll, remaining)), ct).ConfigureAwait(false);
+            SessionResult r;
+            try
+            {
+                r = await PollAsync(sessionId, Max(TimeSpan.FromSeconds(1), Min(poll, remaining)), ct).ConfigureAwait(false);
+            }
+            catch (EidException e) when (!ct.IsCancellationRequested && IsRetryablePollError(e))
+            {
+                var wait = PollBackoff(++failures);
+                if (deadline - _c.Clock.GetUtcNow() <= wait)
+                {
+                    throw;
+                }
+                await Task.Delay(wait, _c.Clock, ct).ConfigureAwait(false);
+                continue;
+            }
+            failures = 0;
             last = r;
             if (r.State == SessionStates.Complete)
             {
                 return r;
             }
         }
+    }
+
+    private static readonly TimeSpan PollRetryBase = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan PollRetryMax = TimeSpan.FromSeconds(5);
+
+    /// <summary>Long-poll-ийн түр алдаа: сүлжээ / timeout эсвэл HTTP 5xx (502/503/504 — CA HA-ийн instance солигдох).</summary>
+    internal static bool IsRetryablePollError(Exception e) =>
+        e is EidNetworkException || (e is EidApiException { Status: >= 500 });
+
+    /// <summary>
+    /// <paramref name="n"/> дахь дараалсан алдааны дараах хүлээлт: d = min(5 с, 0.5 с·2^(n−1)), [d/2, d]-д jitter (Go
+    /// <c>pollBackoff</c>, TS, Java-тай ижил).
+    /// </summary>
+    internal static TimeSpan PollBackoff(int n)
+    {
+        var d = n >= 5 ? PollRetryMax : Min(PollRetryMax, PollRetryBase * (1 << (n - 1)));
+        return d / 2 + d / 2 * Random.Shared.NextDouble();
     }
 
     /// <summary>WaitForResult-ийн дуусах мөч: MaxWait &gt; ExpiresAt &gt; discovery sessionTtl &gt; DefaultMaxWait (Go <c>waitDeadline</c>).</summary>

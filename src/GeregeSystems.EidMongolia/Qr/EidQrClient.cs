@@ -120,12 +120,14 @@ public sealed class EidQrClient : IDisposable
     /// Session дуустал long-poll хийж presentation-ийг шалгана. Татгалзсан / CA-ийн хугацаа дууссан бол
     /// <c>SESSION_FAILED</c> (<see cref="EidQrException.EndResult"/>); 410 → <c>QR_PRESENTATION_GONE</c> (нэг л удаа
     /// уншигдана — шинэ QR); шалгалт унавал §6.2-ийн <c>QR_*</c> код (ИТГЭХГҮЙ); <paramref name="maxWait"/> (анхдагч
-    /// 600 с) дуусахад иргэн хариулаагүй бол <c>QR_PENDING</c>.
+    /// 600 с) дуусахад иргэн хариулаагүй бол <c>QR_PENDING</c>. Long-poll тасарвал (сүлжээ, timeout, HTTP 5xx — CA-ийн HA)
+    /// <see cref="SessionService.WaitForResultAsync"/>-тэй ижил backoff-оор хугацаа дотор дахин poll хийнэ; 4xx-ийг давтахгүй.
     /// </summary>
     public async Task<QrResult> ResultAsync(QrSession s, TimeSpan? maxWait = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(s);
         var deadline = DateTimeOffset.UtcNow + (maxWait is { } mw && mw > TimeSpan.Zero ? mw : DefaultMaxWait);
+        var failures = 0;
         while (true)
         {
             var remaining = deadline - DateTimeOffset.UtcNow;
@@ -134,7 +136,22 @@ public sealed class EidQrClient : IDisposable
                 throw new EidQrException(EidQrErrorCodes.Pending, "иргэн хараахан хариулаагүй");
             }
             var poll = remaining < ServerPoll ? (remaining < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : remaining) : ServerPoll;
-            var jws = await PollOnceAsync(s, poll, ct).ConfigureAwait(false);
+            string? jws;
+            try
+            {
+                jws = await PollOnceAsync(s, poll, ct).ConfigureAwait(false);
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested && IsRetryablePollError(e))
+            {
+                var wait = SessionService.PollBackoff(++failures);
+                if (deadline - DateTimeOffset.UtcNow <= wait)
+                {
+                    throw;
+                }
+                await Task.Delay(wait, ct).ConfigureAwait(false);
+                continue;
+            }
+            failures = 0;
             if (jws is not null)
             {
                 return await VerifyAsync(jws, s, ct).ConfigureAwait(false);
@@ -162,6 +179,17 @@ public sealed class EidQrClient : IDisposable
         ArgumentNullException.ThrowIfNull(s);
         return EidQr.VerifyAsync(jws, new QrExpect(_o.RpUuid, s.SessionId, s.Nonce, _o.Issuer), _trust, ct);
     }
+
+    /// <summary>
+    /// Long-poll-ийн түр алдаа (<see cref="SessionService.IsRetryablePollError"/>-тэй ижил): <c>NETWORK_ERROR</c>, HTTP 5xx,
+    /// хариуны бие уншиж байхад тасарсан холболт / timeout.
+    /// </summary>
+    private static bool IsRetryablePollError(Exception e) => e switch
+    {
+        EidQrException q => q.Code == EidQrErrorCodes.NetworkError || q.HttpStatus >= 500,
+        HttpRequestException or IOException or OperationCanceledException => true,
+        _ => false,
+    };
 
     /// <summary>Нэг poll: RUNNING бол null; COMPLETE+OK бол presentation.jws; бусад COMPLETE бол SESSION_FAILED; 410 → QR_PRESENTATION_GONE.</summary>
     private async Task<string?> PollOnceAsync(QrSession s, TimeSpan poll, CancellationToken ct)
