@@ -78,11 +78,10 @@ internal sealed class XrefSection
     public Dictionary<int, XrefEnt> Ents = new();
 
     /// <summary>
-    /// Hybrid (classic trailer + /XRefStm, ISO 32000-1 §7.5.8.4): заасан xref stream объектын эхлэл ба төгсгөл (StmStart == 0 бол hybrid
+    /// Hybrid (classic trailer + /XRefStm, ISO 32000-1 §7.5.8.4): заасан xref stream объектын бодит эхлэл (StmStart == 0 бол hybrid
     /// биш); StmFree — хүснэгтэд байхгүй, stream-д чөлөөтэй гэж бичигдсэн дугаарууд.
     /// </summary>
     public int StmStart;
-    public int StmEnd;
     public HashSet<int> StmFree = new();
 }
 
@@ -817,7 +816,7 @@ internal sealed class PdfView
     /// Go hybrid — classic хэсгийн trailer-ийн /XRefStm-ийн заасан xref stream-ийн мөрүүдийг тэр хэсэгт нийлүүлнэ (ISO 32000-1 §7.5.8.4:
     /// хүснэгт эхэлж, хүснэгтэд байхгүй/чөлөөтэй дугаарыг stream-ээс). Дүрмүүд (ca-eidmongolia-mn docs/specs/hybrid-xref.md):
     /// /XRefStm нь эерэг бүхэл, файлын дотор, «N G obj» эхлэлтэй /Type /XRef stream руу заана (XrefStream-ийн бүх шалгалт; stream-ийн
-    /// /Prev, /XRefStm-ийг тооцохгүй); ижил дугаар хүснэгтэд БА stream-д ашиглагдаж буй бөгөөд мөр нь өөр → татгалзана (shadow);
+    /// толь зөвхөн HybridStmKeys, /Prev байвал хүснэгтийн trailer-ийн /Prev-тэй ижил — spec үл тооцно, pdf.js дагадаг); ижил дугаар хүснэгтэд БА stream-д ашиглагдаж буй бөгөөд мөр нь өөр → татгалзана (shadow);
     /// хүснэгтэд ашиглагдаж буй → хүснэгтийнх; хүснэгтэд чөлөөтэй/байхгүй, stream-д ашиглагдаж буй → stream-ийнх; хүснэгтэд байхгүй,
     /// stream-д чөлөөтэй → чөлөөтэй (StmFree; Open хуучин объект нуухыг татгалзана).
     /// </summary>
@@ -837,9 +836,10 @@ internal sealed class PdfView
             stm[(int)num] = e;
             Budget.Node();
         }
-        XrefStream(p, Set);
+        var sd = XrefStream(p, Set);
+        if (!Classifier.OnlyKeys(sd, HybridStmKeys) || (P.Get(sd, "Prev") is not null && !P.PdfEqual(P.Get(sd, "Prev"), P.Get(sec.Trailer, "Prev"))))
+            throw PdfObjException.Syntax();
         sec.StmStart = start;
-        sec.StmEnd = p.Pos;
         sec.StmFree = new HashSet<int>();
         foreach (var kv in stm)
         {
@@ -861,6 +861,12 @@ internal sealed class PdfView
             }
         }
     }
+
+    /// <summary>
+    /// Go hybridStmKeys — /XRefStm-ийн заасан stream-ийн толинд зөвшөөрөгдөх түлхүүрүүд. /Root, /Info, /Encrypt, /ID … нь trailer-ийн
+    /// үүрэг (уншигч бүр өөрөөр сонгоно); /Prev нь pdf.js-д гинжийг өөрчилнө (хүснэгтийнхтэй ижил бол л).
+    /// </summary>
+    internal static readonly string[] HybridStmKeys = { "Type", "Size", "W", "Index", "Length", "Filter", "DecodeParms", "Prev" };
 
     /// <summary>Go xrefStream — p-ийн байрлал дахь xref stream объект (/Type /XRef): мөр бүрийг set-ээр бүртгэж, толийг буцаана.</summary>
     private Dictionary<string, object?> XrefStream(PdfParser p, Action<long, XrefEnt> set)
@@ -905,8 +911,18 @@ internal sealed class PdfView
                 long f3 = Field(width[2]);
                 XrefEnt e;
                 if (kind == 0) e = new XrefEnt(P.EntFree, 0, 0, 0);
-                else if (kind == 1) e = UseEnt(f2, f3);
-                else if (kind == 2) e = new XrefEnt(P.EntComp, f2, 0, f3);
+                // Хязгаар (docs/specs/hybrid-xref.md R1): үе ≤ 65535 (classic хүснэгттэй ижил), ObjStm-ийн дугаар ба доторх дараалал
+                // < MaxObjectNumber — өөр уншигч 16/32 битээр тайрч өөр объект руу хүрэхгүй.
+                else if (kind == 1)
+                {
+                    if (f3 > 65535) throw PdfObjException.Syntax();
+                    e = UseEnt(f2, f3);
+                }
+                else if (kind == 2)
+                {
+                    if (f2 >= P.MaxObjectNumber || f3 >= P.MaxObjectNumber) throw PdfObjException.Syntax();
+                    e = new XrefEnt(P.EntComp, f2, 0, f3);
+                }
                 else throw PdfObjException.Syntax();
                 set(first + j, e);
             }
@@ -1055,6 +1071,9 @@ internal sealed class PdfView
         if (off is not { } o0 || !P.AllGapSpace(b.AsSpan(p.Pos, len - p.Pos))) throw PdfObjException.Syntax();
         long off2 = o0;
         var seen = new HashSet<long>();
+        // starts — хэсэг ба /XRefStm stream-ийн зай алгассан бодит эхлэл: /Prev-ийн түүхий байрлал (зайтай) ба /XRefStm нэг объектыг
+        // хоёр өөр хэсэг болгон уншуулахгүй.
+        var starts = new HashSet<int>();
         while (true)
         {
             if (v.Sections.Count == MaxXrefSections || seen.Contains(off2) || off2 >= len) throw PdfObjException.Syntax();
@@ -1064,7 +1083,7 @@ internal sealed class PdfView
             // /Encrypt: шифрлэгдсэн объектыг харьцуулж чадахгүй. /XRefStm (hybrid) нь Hybrid()-д нийлүүлэгдсэн; түүний stream гинжийн
             // өөр хэсэгтэй (эсвэл өөр /XRefStm-тэй) давхцвал аль хэсгийнх нь вэ гэдэг уншигчаас хамаарна.
             if (P.Get(sec.Trailer, "Encrypt") is not null) throw PdfObjException.Syntax();
-            if (sec.StmStart != 0 && !seen.Add(sec.StmStart)) throw PdfObjException.Syntax();
+            if (!starts.Add(sec.Start) || (sec.StmStart != 0 && !starts.Add(sec.StmStart))) throw PdfObjException.Syntax();
             if (!sec.Trailer.ContainsKey("Prev")) break;
             if (P.Get(sec.Trailer, "Prev") is not long prev || prev < 0 || prev >= len) throw PdfObjException.Syntax();
             off2 = prev;
@@ -1076,17 +1095,21 @@ internal sealed class PdfView
         // Hybrid-ийн stream-д л бичигдсэн чөлөөт мөр нь хуучин хэсгийн ашиглагдаж буй объектыг нууж байвал уншигчид зөрнө: spec-ийн
         // дагуу (энэ validator) null, mobile/Java reader хуучин объектыг уншина (stream-ийн free мөрийг алгасдаг). Аль нь ч «зөв» биш тул
         // татгалзана (docs/specs/hybrid-xref.md §R4).
-        for (int si = 0; si < v.Sections.Count; si++)
-            foreach (var num in v.Sections[si].StmFree)
-            {
-                if (from[num] != si) continue;
-                for (int oi = si + 1; oi < v.Sections.Count; oi++)
-                    if (P.InUse(P.Ent(v.Sections[oi].Ents, num))) throw PdfObjException.Syntax();
-            }
+        var older = new HashSet<int>(); // si-ээс хуучин хэсгүүдэд ашиглагдаж буй дугаарууд (хуучнаас шинэ рүү, шугаман)
+        for (int si = v.Sections.Count - 1; si >= 0; si--)
+        {
+            var sec = v.Sections[si];
+            foreach (var num in sec.StmFree)
+                if (from[num] == si && older.Contains(num)) throw PdfObjException.Syntax();
+            foreach (var kv in sec.Ents)
+                if (P.InUse(kv.Value)) older.Add(kv.Key);
+        }
         v.Trailer = v.Sections[0].Trailer;
         if (P.Get(v.Trailer, "Size") is not long size) throw PdfObjException.Syntax();
+        // ObjStm доторх объектын агуулагч ч мөн /Size-аас доош (R1); доторх дараалал < /N-ийг Get() шалгана.
         foreach (var kv in v.Xref)
-            if (P.InUse(kv.Value) && (kv.Key >= size || kv.Key == 0)) throw PdfObjException.Syntax();
+            if ((P.InUse(kv.Value) && (kv.Key >= size || kv.Key == 0)) || (kv.Value.Kind == P.EntComp && kv.Value.Off >= size))
+                throw PdfObjException.Syntax();
         return v;
     }
 
