@@ -400,6 +400,17 @@ internal sealed class Classifier
                     int c = Fin.ByteAt(i);
                     if (c == 0 || c == '%') throw NotSignatureOnly();
                 }
+                // Hybrid хэсэг (docs/specs/hybrid-xref.md §R5): stream нь мөн мужийн ард бичигдсэн шинэ объект (мужийн доторх хуучин xref
+                // stream руу заавал нуусан мөрүүдийг сэргээнэ), хатуу горимоор задарна. Манай signer /XRefStm хэзээ ч бичдэггүй → own-д үгүй.
+                if (s.StmStart != 0)
+                {
+                    if (Own || s.StmStart < End) throw NotSignatureOnly();
+                    var hp = Fin.Parser(s.StmStart);
+                    hp.Strict = true;
+                    hp.Indirect(null);
+                    spans.Add((s.StmStart, s.StmEnd));
+                    keys.Add("XRefStm");
+                }
             }
             else
             {
@@ -421,7 +432,7 @@ internal sealed class Classifier
                 {
                     int c = Fin.ByteAt(e.Off);
                     if (e.Off < End || e.Off >= Fin.Len || c < '0' || c > '9') throw NotSignatureOnly();
-                    if (e.Off == s.Start)
+                    if (e.Off == s.Start || (s.StmStart != 0 && e.Off == s.StmStart)) // xref stream өөрийгөө бүртгэсэн
                     {
                         _infra.Add(num);
                         _xrefSelf.Add(num);
