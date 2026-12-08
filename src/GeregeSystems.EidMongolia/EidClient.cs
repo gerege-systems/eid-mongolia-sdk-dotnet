@@ -67,7 +67,7 @@ public sealed class EidClientOptions
 /// <see cref="Auth"/> (push / device link + discovery), <see cref="Sign"/> (digest / text / linked / device link /
 /// certificate-choice), <see cref="Session"/> (poll / wait), <see cref="Pdf"/> (<c>POST /pdf/signatures</c>),
 /// <see cref="Validator"/> (хариуны криптограф баталгаажуулалт, цуцлалт), <see cref="Organization"/>, <see cref="Person"/>,
-/// <see cref="Seal"/>, <see cref="Token"/>, <see cref="ShareAsync"/>, <see cref="Qr"/> («Миний QR»). mTLS: client
+/// <see cref="Seal"/>, <see cref="Token"/>, <see cref="Qr"/> («Миний QR»). mTLS: client
 /// certificate-тэй <see cref="HttpClient"/>-ийг конструкторт өгнө. Thread-safe.
 /// </summary>
 public sealed class EidClient : IDisposable
@@ -147,9 +147,6 @@ public sealed class EidClient : IDisposable
         }, options.QrTrust);
     }
 
-    /// <summary><see cref="ShareAsync"/>-ийн хүсэлтийн хугацаа: CA бүх хүлээн авагчид 120 с-д илгээнэ, nginx 150 с.</summary>
-    public static readonly TimeSpan DefaultShareTimeout = TimeSpan.FromSeconds(150);
-
     /// <summary>Шалгасан суурь URL (төгсгөлийн "/"-гүй).</summary>
     public string BaseUrl { get; }
 
@@ -197,39 +194,6 @@ public sealed class EidClient : IDisposable
 
     /// <summary>«Миний QR» (<see cref="EidClientOptions.QrTrust"/>; энэ client-ийн HttpClient-ийг хуваалцана).</summary>
     public EidQrClient Qr { get; }
-
-    /// <summary>
-    /// <c>POST /share</c> (SIGN эрх; Go <c>Client.Share</c>): гарын үсэгтэй файлыг (PDF, eID-ийн хүчинтэй гарын үсэгтэй) 1–5
-    /// хүлээн авагч руу имэйлээр, хавсралтаар илгээнэ; CA файлыг хадгалахгүй. HTTP хугацаа = <see cref="DefaultShareTimeout"/>.
-    /// </summary>
-    /// <exception cref="EidShareException">CA-ийн алдаа (Code ∈ <see cref="ShareErrorCodes.All"/>, 422-д Reason, 502-д Sent/Failed/Recipients).</exception>
-    /// <exception cref="EidAuthenticationException">401.</exception>
-    /// <exception cref="EidForbiddenException">403.</exception>
-    /// <exception cref="EidNetworkException">Сүлжээ / timeout.</exception>
-    public async Task<ShareResult> ShareAsync(ShareRequest request, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        var (body, contentType) = ShareWire.Build(request);
-        var path = RpRoutes.Share.Expand();
-        byte[] raw;
-        try
-        {
-            raw = await Http.PostBytesAsync(path, body, contentType, DefaultShareTimeout, ct).ConfigureAwait(false);
-        }
-        catch (EidApiException e)
-        {
-            throw new EidShareException(e);
-        }
-        var r = EidHttp.Decode<ShareResult>(raw, "POST", path) ?? new ShareResult();
-        return r with { Raw = RawJson.Element(raw) };
-    }
-
-    /// <summary>Discovery (<c>/.well-known/eid</c>)-ийн share блок; блок алга (хуучин CA) бол Enabled false.</summary>
-    public async Task<ShareInfo> ShareInfoAsync(CancellationToken ct = default)
-    {
-        var raw = await Http.GetRawAsync(RpRoutes.DiscoveryPath, null, ct).ConfigureAwait(false);
-        return Discovery.Block<ShareInfo>(raw, "share", (v, e) => v with { Raw = e });
-    }
 
     /// <summary>
     /// Session хариуны криптограф баталгаажуулалт (<see cref="ResponseValidator.ValidateAuth"/>,

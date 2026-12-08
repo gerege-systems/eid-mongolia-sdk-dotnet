@@ -125,7 +125,7 @@ public class EidApiException : EidException
         Headers = headers;
     }
 
-    /// <summary>Дэд ангид (ж: <see cref="EidShareException"/>): өөрийн мессеж ба үндсэн алдаатай.</summary>
+    /// <summary>Дэд ангид: өөрийн мессеж ба үндсэн алдаатай.</summary>
     protected EidApiException(int status, string body, string? code, string? service, TimeSpan? retryAfter, HttpResponseHeaders? headers,
         string message, Exception? innerException)
         : base(message, innerException)
@@ -599,7 +599,7 @@ public static class ValidationReasons
     /// эхнийхийг авдаг — SDK хооронд өөр иргэн гарахаас сэргийлж татгалзана. <see cref="CertWeakKey"/>-ийн дараа шалгана.
     /// </summary>
     public const string SubjectDuplicateIdentity = "subject.duplicate_identity";
-    /// <summary>.NET-ийн нэмэлт: CA-ийн хариунд заавал талбар алга эсвэл хэлбэр буруу (seal, тамганы эрх, токен, share).</summary>
+    /// <summary>.NET-ийн нэмэлт: CA-ийн хариунд заавал талбар алга эсвэл хэлбэр буруу (seal, тамганы эрх, токен).</summary>
     public const string ResponseMalformed = "response.malformed";
     /// <summary>.NET-ийн нэмэлт: тамганы хариуны гэрчилгээ e-Seal профайл биш (Go <c>IsSealCertificate</c>).</summary>
     public const string SealNotSealCertificate = "seal.not_seal_certificate";

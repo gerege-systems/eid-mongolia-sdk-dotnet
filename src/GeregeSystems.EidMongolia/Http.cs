@@ -110,13 +110,6 @@ internal sealed class EidHttp
         return raw;
     }
 
-    /// <summary>POST дурын (ж: multipart/form-data) бие → түүхий хариу (4 MiB хүртэл).</summary>
-    public async Task<byte[]> PostBytesAsync(string path, byte[] body, string contentType, TimeSpan? timeout, CancellationToken ct)
-    {
-        var (_, raw) = await SendJsonAsync(HttpMethod.Post, path, body, timeout, ct, contentType).ConfigureAwait(false);
-        return raw;
-    }
-
     private static byte[] Serialize(object body) => JsonSerializer.SerializeToUtf8Bytes(body, body.GetType(), Json);
 
     internal static T? Decode<T>(byte[] raw, string method, string path)

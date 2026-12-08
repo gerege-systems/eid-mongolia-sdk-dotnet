@@ -7,7 +7,7 @@ using Xunit;
 namespace GeregeSystems.EidMongolia.Tests;
 
 /// <summary>Go client_test.go TestOrganization, x509_gaps_test.go TestRepresentationsRaw, seal_grant_test.go
-/// TestOrganization_SealGrants, portal_gaps_test.go TestPersonService, share_test.go TestPersonCertificate*-ийн порт.</summary>
+/// TestOrganization_SealGrants, portal_gaps_test.go TestPersonService, person_certificates_test.go TestPersonCertificate*-ийн порт.</summary>
 public class OrganizationPersonTests
 {
     // Go client_test.go TestOrganization + x509_gaps_test.go TestRepresentationsRaw.
@@ -136,7 +136,7 @@ public class OrganizationPersonTests
         await Assert.ThrowsAsync<EidForbiddenException>(() => c.Person.SummaryAsync("PNOMN-1"));
     }
 
-    // Go share_test.go TestPersonCertificateRevocationFields + TestPersonCertificateTokenSerial.
+    // Go person_certificates_test.go TestPersonCertificateRevocationFields + TestPersonCertificateTokenSerial.
     [Fact]
     public async Task PersonCertificateRevocationAndTokenSerial()
     {

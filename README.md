@@ -4,7 +4,7 @@
 
 **eID Mongolia**-ийн .NET (C#) SDK — relying party (RP)-ийн backend-д: иргэнийг нэвтрүүлэх (push, QR, Web2App), гарын үсэг
 зуруулах, хариуг криптограф шалгах (гинж, ACSP_V2 / RAW_DIGEST, OCSP), PDF-ийн гарын үсгийн бүртгэл, байгууллага / иргэн /
-e-Seal / USB токен / share үйлчилгээ, «Миний QR», «eID-ээр нэвтрэх» товчны backend (ASP.NET Core adapter-тай), мөн
+e-Seal / USB токен үйлчилгээ, «Миний QR», «eID-ээр нэвтрэх» товчны backend (ASP.NET Core adapter-тай), мөн
 client-side PAdES — PDF баримт eID сервер рүү **хэзээ ч явахгүй** (Smart-ID загвар): баримтыг клиент дээр бэлдэж
 (`Prepare`), зөвхөн 32 байт хэш (DTBS)-ийг иргэний утас эсвэл USB токеноор зуруулаад, гарын үсгийг клиент дээр PDF-д суулгана
 (`CompleteAsync`; PAdES-BASELINE-LT — RFC 3161 timestamp, OCSP/CRL, DSS).
@@ -18,7 +18,7 @@ validator, OCSP, wire, login backend) шалгадаг.
 
 | Багц (NuGet) | Юу | Хамаарал |
 |---|---|---|
-| `GeregeSystems.EidMongolia` | RP SDK: `EidClient` (Auth, Sign, Session, Validator, PDF бүртгэл, Organization, Person, Seal, Token, Share, «Миний QR»), `OcspRevocationChecker`, `EidLoginHandler` | — |
+| `GeregeSystems.EidMongolia` | RP SDK: `EidClient` (Auth, Sign, Session, Validator, PDF бүртгэл, Organization, Person, Seal, Token, «Миний QR»), `OcspRevocationChecker`, `EidLoginHandler` | — |
 | `GeregeSystems.EidMongolia.AspNetCore` | `services.AddEidMongolia(...)`, `app.MapEidLogin(...)` | core + ASP.NET Core shared framework |
 | `GeregeSystems.EidMongolia.Pades` | Client-side PAdES: `EidPades.Prepare` / `CompleteAsync` / `SealAsync` / `Registration`; PDF шалгах `ValidatePdfAsync` | core + `System.Security.Cryptography.Pkcs` (Microsoft) |
 
@@ -175,7 +175,7 @@ PdfSignatureRegistered ok = await client.Pdf.RegisterSignatureAsync(new PdfSigna
 
 Алдааны код: `PdfErrorCodes`.
 
-### Байгууллага, иргэн, тамга, токен, share
+### Байгууллага, иргэн, тамга, токен
 
 - **Байгууллага** — `client.Organization.GetRepresentationsAsync(personEtsi)` (иргэн аль байгууллагыг төлөөлөх эрхтэй —
   `OnBehalfOf` / `ClaimedRole`-д), `SealGrantsAsync(personEtsi)`.
@@ -215,8 +215,6 @@ PdfSignatureRegistered ok = await client.Pdf.RegisterSignatureAsync(new PdfSigna
 - **USB токен** — `client.Token.IssueCertificateAsync` / `PreviewCertificateAsync` / `CertificateResultAsync` /
   `CertificateInfoAsync`, `TokenService.VerifyTokenCertificates`, токены нэвтрэлт `AuthChallengeAsync` → токен дээр зурах →
   `AuthVerifyAsync` (CA руу илгээхээс өмнө digest, гарын үсэг, гинжийг локалд шалгана), `TokenService.TokenAuthDigest`.
-- **Share** — `client.ShareAsync(new ShareRequest { File = signedPdf, Filename = "Гэрээ.pdf", To = new[] { "user@example.mn" } })`
-  (гарын үсэгтэй PDF-ийг 1–5 хүлээн авагч руу eID-ийн имэйлээр), `ShareInfoAsync()` (хязгаар).
 
 ### «eID-ээр нэвтрэх» товчны backend (`EidLoginHandler`, ASP.NET Core)
 
@@ -471,7 +469,7 @@ thisUpdate ≥ одоо − 24 ц) байна.
 `EidPades.SealAsync` — PDF-д байгууллагын тамганы гэрчилгээгээр PAdES-BASELINE-LT гарын үсэг суулгана. Иргэн, PIN, апп
 оролцохгүй: SDK DTBS-ийг бэлдээд (verify хуудасгүй — тамгыг CA-ийн `/verify/{docId}`-д бүртгэдэггүй) таны delegate-ийг
 дуудна; delegate нь RP backend-ийн өөрийн `HttpClient`-ээр CA `POST /seal/{orgEtsi}` хийж `signature.value`-ийг буцаана.
-Pades багц өөрөө HTTP client агуулахгүй — delegate-д core-ийн `client.Seal.SealAsync`-ийг шууд хэрэглэж болно (дээрх «Байгууллага, иргэн, тамга, токен, share»); доорх жишээ гараар бичсэн HTTP-ээр.
+Pades багц өөрөө HTTP client агуулахгүй — delegate-д core-ийн `client.Seal.SealAsync`-ийг шууд хэрэглэж болно (дээрх «Байгууллага, иргэн, тамга, токен»); доорх жишээ гараар бичсэн HTTP-ээр.
 
 **Анхдагчаар тамга харагдана** (Go `SealPDF`, TS `sealPdf`-тэй ижил; Go репогийн `pades/APPEARANCE_SPEC.md` §6):
 баримтын сүүлийн (eID verify биш) хуудсанд байгууллагын тамганы дардас — нэр, «eID Mongolia-аар тамгалсан» / "Sealed with
@@ -609,7 +607,6 @@ string json = rep.ToJson();
 | Байгууллага, иргэн (PKI_READ) | ✓ | ✓ | ✓ |
 | e-Seal: гэрчилгээ, тамганы эрх, digest тамгалах, PDF тамгалах | ✓ | ✓ | ✓ |
 | USB токен (гэрчилгээ, нэвтрэлт) | ✓ | ✓ | ✓ |
-| Share | ✓ | ✓ | ✓ |
 | «Миний QR» | ✓ | ✓ | ✓ |
 | «eID-ээр нэвтрэх» backend | ✓ (+ ASP.NET Core) | ✓ (`net/http`) | ✓ (+ `<eid-login-button>`) |
 | PAdES prepare / complete / suggestPlacement / бүртгэлийн бие | ✓ | ✓ | ✓ |
