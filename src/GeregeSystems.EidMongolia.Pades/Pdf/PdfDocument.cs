@@ -195,6 +195,7 @@ internal sealed class PdfDocument
                 long v2 = DecodeInt(data, p + w[0], w[1]);
                 long v3 = DecodeInt(data, p + w[0] + w[1], w[2]);
                 p += wtotal;
+                CheckXrefRow(v1, v2, v3);
                 long xl = start + i;
                 if (xl < 0 || xl > 1 << 23) throw new PdfFormatException("xref index out of range");
                 int x = (int)xl;
@@ -229,9 +230,15 @@ internal sealed class PdfDocument
         // өсгөдөг байсан — 50 байтын оролтоор их санах ой. Эцсийн хүснэгт нь trailer-ийн /Size-аар тасарсан Go-ийн хүснэгттэй ижил.
         var table = new Dictionary<int, XrefEntry>();
         int count = 0;
-        ReadXrefTableData(b, table, ref count);
+        // Hybrid (/XRefStm, ISO 32000-1 §7.5.8.4): хэсэг бүрийн мөрүүд (шинээс хуучин руу) ба /XRefStm stream-ийн эхлэлүүд.
+        var secs = new List<HybridSection>();
+        var starts = new HashSet<int> { ObjectStart(XrefStartPos) };
+        var sec = new HybridSection();
+        secs.Add(sec);
+        ReadXrefTableData(b, table, ref count, sec);
         if (b.ReadObject() is not PdfDict trailer)
             throw new PdfFormatException("malformed PDF: xref table not followed by trailer dictionary");
+        MergeXrefStm(trailer, XrefStartPos, table, ref count, sec, starts);
 
         var seen = new HashSet<long>();
         for (var prevoff = trailer.GetValueOrDefault("Prev"); prevoff != null;)
@@ -243,16 +250,22 @@ internal sealed class PdfDocument
             var pb = new Lexer(_f, (int)off, _f.Length);
             if (pb.ReadToken() is not PdfKeyword { Value: "xref" })
                 throw new PdfFormatException("malformed PDF: xref Prev does not point to xref");
-            ReadXrefTableData(pb, table, ref count);
+            if (!starts.Add(ObjectStart(off))) throw new PdfFormatException("malformed PDF: xref section reused");
+            var psec = new HybridSection();
+            secs.Add(psec);
+            ReadXrefTableData(pb, table, ref count, psec);
             if (pb.ReadObject() is not PdfDict pt)
                 throw new PdfFormatException("malformed PDF: xref Prev table not followed by trailer dictionary");
+            MergeXrefStm(pt, off, table, ref count, psec, starts);
             prevoff = pt.GetValueOrDefault("Prev");
         }
+        CheckXrefStmFree(secs);
 
         if (trailer.GetValueOrDefault("Size") is not long size)
             throw new PdfFormatException("malformed PDF: trailer missing /Size entry");
         // Go: table[:size] — сөрөг /Size дээр panic (PDF_INVALID).
         if (size < 0) throw new PdfFormatException("malformed PDF: negative trailer /Size");
+        if (secs.Exists(x => x.Hybrid)) CheckHybridSize(table, size);
         int n = (int)Math.Min(size, count);
         var list = new List<XrefEntry>(n);
         for (int i = 0; i < n; i++) list.Add(table.TryGetValue(i, out var e) ? e : default);
@@ -263,7 +276,7 @@ internal sealed class PdfDocument
         _trailerPtr = default;
     }
 
-    private static void ReadXrefTableData(Lexer b, Dictionary<int, XrefEntry> table, ref int count)
+    private static void ReadXrefTableData(Lexer b, Dictionary<int, XrefEntry> table, ref int count, HybridSection sec)
     {
         while (true)
         {
@@ -283,8 +296,196 @@ internal sealed class PdfDocument
                 if (xl < 0 || xl > 1 << 23) throw new PdfFormatException("xref index out of range");
                 int x = (int)xl;
                 count = Math.Max(count, x + 1);
-                if (alloc.Value == "n" && (!table.TryGetValue(x, out var cur) || cur.Offset == 0))
+                sec.All.Add(x);
+                if (alloc.Value == "n" && off != 0)
+                {
+                    sec.Used.Add(x);
+                    sec.Table.TryAdd(x, (off, gen));
+                }
+                if (alloc.Value == "n" && (!table.TryGetValue(x, out var cur) || (!cur.InStream && cur.Offset == 0)))
                     table[x] = new XrefEntry(new ObjPtr((uint)x, (ushort)gen), false, default, off);
+            }
+        }
+    }
+
+    /// <summary>Hybrid-ийн /XRefStm stream-ийн толинд зөвшөөрөгдөх түлхүүрүүд (validator HybridStmKeys; /Prev /Root /Info /ID нь trailer-ийнхтэй ижил л бол).</summary>
+    private static readonly string[] XrefStmKeys = { "Type", "Size", "W", "Index", "Length", "Filter", "DecodeParms", "Prev", "Root", "Info", "ID" };
+
+    /// <summary>Задалсан хоёр утга бүтцээрээ ижил (массив, толь элемент бүрээр; бусад нь record-ийн тэнцүү байдал).</summary>
+    private static bool SameValue(object? a, object? b)
+    {
+        switch (a)
+        {
+            case PdfArray aa:
+                if (b is not PdfArray ba || aa.Count != ba.Count) return false;
+                for (int i = 0; i < aa.Count; i++)
+                    if (!SameValue(aa[i], ba[i])) return false;
+                return true;
+            case PdfDict ad:
+                if (b is not PdfDict bd || ad.Count != bd.Count) return false;
+                foreach (var kv in ad)
+                    if (!bd.TryGetValue(kv.Key, out var bv) || !SameValue(kv.Value, bv)) return false;
+                return true;
+            default:
+                return Equals(a, b);
+        }
+    }
+
+    /// <summary>Нэг classic xref хэсгийн мөрүүд (hybrid шалгалтад): All — бүх мөр (n, f, stream), Used — ашиглагдаж буй (n, offset
+    /// &gt; 0, stream-ээс нийлүүлсэн), Table — хүснэгтийн ашиглагдаж буй мөр (offset, gen), StmFree — зөвхөн stream-д free.</summary>
+    private sealed class HybridSection
+    {
+        public readonly HashSet<int> All = new();
+        public readonly HashSet<int> Used = new();
+        public readonly Dictionary<int, (long Off, long Gen)> Table = new();
+        public readonly HashSet<int> StmFree = new();
+        public bool Hybrid;
+    }
+
+    /// <summary>
+    /// Hybrid-reference (classic trailer-ийн /XRefStm, ISO 32000-1 §7.5.8.4) — CA validator-ийн дүрэм (ca-eidmongolia-mn
+    /// docs/specs/hybrid-xref.md), гарын үсэг зурахаас өмнө validator-ийн татгалзах файлыг энд татгалзана:
+    /// R1 — /XRefStm эерэг бүхэл, файлын дотор, цифрээр эхэлсэн /Type /XRef stream руу заана (/W 3 элемент 0…7, мөрийн урт &gt; 0,
+    /// /Index хос, өгөгдөл яг дуусна, мөрийн дугаар давхардахгүй, төрөл 0/1/2), өөр хэсгийн /XRefStm-тэй давхцахгүй;
+    /// R2 — ижил дугаар хүснэгтэд ба stream-д ашиглагдаж буй бөгөөд мөр нь өөр → татгалзана;
+    /// R3 — хүснэгтэд ашиглагдаж буй → хүснэгтийнх; үгүй бол stream-ийн ашиглагдаж буй мөр тэр хэсгийнх болно (/Prev гинжинд
+    /// хүснэгтийн мөртэй адил: шинэ хэсэг давуу); R4-ийн өгөгдлийг (StmFree) цуглуулна.
+    /// </summary>
+    private void MergeXrefStm(PdfDict trailer, long secOff, Dictionary<int, XrefEntry> table, ref int count, HybridSection sec, HashSet<int> starts)
+    {
+        if (!trailer.TryGetValue("XRefStm", out var xv)) return;
+        if (xv is not long so || so <= 0 || so >= _f.Length || so == secOff) throw new PdfFormatException("malformed PDF: /XRefStm out of range");
+        int start = ObjectStart(so);
+        if (start >= _f.Length || _f[start] < '0' || _f[start] > '9') throw new PdfFormatException("malformed PDF: /XRefStm is not an object");
+        if (!starts.Add(start)) throw new PdfFormatException("malformed PDF: /XRefStm shared by two sections");
+        if (new Lexer(_f, start, _f.Length).ReadObject() is not ObjDef { Obj: PdfStream strm })
+            throw new PdfFormatException("malformed PDF: /XRefStm is not a stream");
+        var h = strm.Header;
+        if (h.GetValueOrDefault("Type") is not PdfName { Value: "XRef" }) throw new PdfFormatException("malformed PDF: /XRefStm is not an xref stream");
+        // Stream-ийн толинд зөвхөн мөрийн түлхүүрүүд: /Prev, /Root, /XRefStm г.м.-ийг уншигчид өөрөөр (жишээ нь pdf.js /Prev-ийг
+        // дагадаг) тайлбарлах тул татгалзана.
+        foreach (var key in h.Keys)
+            if (Array.IndexOf(XrefStmKeys, key) < 0) throw new PdfFormatException("malformed PDF: /XRefStm stream has key /" + key);
+        // /Prev /Root /Info /ID байвал тухайн хэсгийн trailer-ийнхтэй яг ижил (Word хуулдаг; /Prev-ийг pdf.js дагадаг); /Size ≤ trailer-ийнх.
+        foreach (var k in new[] { "Prev", "Root", "Info", "ID" })
+            if (h.TryGetValue(k, out var sv) && sv is not null && !SameValue(sv, trailer.GetValueOrDefault(k)))
+                throw new PdfFormatException("malformed PDF: /XRefStm stream /" + k + " differs from the trailer");
+        if (h.GetValueOrDefault("Size") is long hs && (trailer.GetValueOrDefault("Size") is not long tsz || hs > tsz))
+            throw new PdfFormatException("malformed PDF: /XRefStm stream /Size above the trailer");
+        sec.Hybrid = true;
+        if (h.GetValueOrDefault("W") is not PdfArray ww || ww.Count != 3) throw new PdfFormatException("malformed PDF: /XRefStm W");
+        var w = new int[3];
+        for (int i = 0; i < 3; i++)
+        {
+            if (ww[i] is not long wi || wi < 0 || wi > 7) throw new PdfFormatException("malformed PDF: /XRefStm W");
+            w[i] = (int)wi;
+        }
+        int row = w[0] + w[1] + w[2];
+        if (row == 0) throw new PdfFormatException("malformed PDF: /XRefStm W");
+        if (h.GetValueOrDefault("Size") is not long size || size < 0) throw new PdfFormatException("malformed PDF: /XRefStm Size");
+        var index = new PdfArray { 0L, size };
+        if (h.ContainsKey("Index"))
+        {
+            if (h.GetValueOrDefault("Index") is not PdfArray ix || ix.Count % 2 != 0) throw new PdfFormatException("malformed PDF: /XRefStm Index");
+            index = ix;
+        }
+        var data = StreamBytes(new PdfValue(this, default, strm), strm, structural: true);
+        int p = 0;
+        var seenNums = new HashSet<long>();
+        for (int k = 0; k < index.Count; k += 2)
+        {
+            if (index[k] is not long first || index[k + 1] is not long n || first < 0 || first >= 1 << 23 || n < 0 || n > (data.Length - p) / row)
+                throw new PdfFormatException("malformed PDF: /XRefStm Index");
+            _xrefRows += n;
+            if (_xrefRows > Math.Max(size, MaxXrefRows)) throw new PdfFormatException("xref stream: too many entries");
+            for (long j = 0; j < n; j++)
+            {
+                long kind = w[0] == 0 ? 1 : DecodeInt(data, p, w[0]);
+                long f2 = DecodeInt(data, p + w[0], w[1]);
+                long f3 = DecodeInt(data, p + w[0] + w[1], w[2]);
+                p += row;
+                long num = first + j;
+                if (num >= 1 << 23 || !seenNums.Add(num) || kind < 0 || kind > 2 || (num == 0 && kind != 0)) throw new PdfFormatException("malformed PDF: /XRefStm entry");
+                CheckXrefRow(kind, f2, f3);
+                int x = (int)num;
+                bool use = kind == 2 || (kind == 1 && f2 != 0);
+                if (sec.Table.TryGetValue(x, out var t))
+                {
+                    if (use && (kind != 1 || f2 != t.Off || f3 != t.Gen))
+                        throw new PdfFormatException("malformed PDF: /XRefStm entry conflicts with the xref table");
+                    continue;
+                }
+                if (!use)
+                {
+                    if (!sec.All.Contains(x)) sec.StmFree.Add(x);
+                    continue;
+                }
+                // R2: хүснэгт free (f / n байрлал 0), мөн хэсгийн stream ашиглагдаж буй — spec stream-ийг, pdf.js free-г сонгоно.
+                if (sec.All.Contains(x)) throw new PdfFormatException("malformed PDF: /XRefStm entry in use where the xref table is free");
+                sec.Used.Add(x);
+                count = Math.Max(count, x + 1);
+                if (!table.TryGetValue(x, out var cur) || (!cur.InStream && cur.Offset == 0))
+                {
+                    table[x] = kind == 1
+                        ? new XrefEntry(new ObjPtr((uint)x, (ushort)f3), false, default, f2)
+                        : new XrefEntry(new ObjPtr((uint)x, 0), true, new ObjPtr((uint)f2, 0), f3);
+                }
+            }
+        }
+        if (p != data.Length) throw new PdfFormatException("malformed PDF: /XRefStm trailing data");
+        // Stream-ийн мөрүүд тэр хэсгийнх (шинэ хэсгийн дугаарыг R4-д тооцоход).
+        foreach (var num in seenNums) sec.All.Add((int)num);
+    }
+
+    /// <summary>Зай (validator IsGapSpace) алгассан бодит эхлэл: xref хэсэг ба /XRefStm stream-ийг давтан уншуулахгүй (R1 starts).</summary>
+    private int ObjectStart(long off)
+    {
+        int i = (int)Math.Clamp(off, 0, _f.Length);
+        while (i < _f.Length && _f[i] is 9 or 10 or 12 or 13 or 32) i++;
+        return i;
+    }
+
+    /// <summary>
+    /// Xref stream-ийн мөрийн хязгаар (R1, validator XrefStream-тэй ижил, бүх xref stream): үе ≤ 65535, ObjStm-ийн дугаар ба доторх
+    /// дараалал &lt; 2^23 — 16/32 битээр тайрч өөр объект руу хүрэхгүй.
+    /// </summary>
+    private static void CheckXrefRow(long kind, long f2, long f3)
+    {
+        if ((kind == 1 && f3 > 65535) || (kind == 2 && (f2 >= 1 << 23 || f3 >= 1 << 23)))
+            throw new PdfFormatException("malformed PDF: xref stream row out of bounds");
+    }
+
+    /// <summary>
+    /// Нэг /Size дүрэм (R1, hybrid файлд): ашиглагдаж буй дугаар бүр (0 биш) ба ObjStm-ийн агуулагч эцсийн trailer-ийн /Size-аас бага —
+    /// эс бөгөөс validator татгалзах тул гарын үсэг зурахгүй.
+    /// </summary>
+    private static void CheckHybridSize(Dictionary<int, XrefEntry> table, long size)
+    {
+        foreach (var kv in table)
+        {
+            var e = kv.Value;
+            if (!e.InStream && e.Offset == 0) continue; // «n» байрлал 0 = free (validator useEnt)
+            if (kv.Key == 0 || kv.Key >= size || (e.InStream && e.Stream.Id >= size))
+                throw new PdfFormatException("malformed PDF: xref entry beyond /Size");
+        }
+    }
+
+    /// <summary>
+    /// R4: хүснэгтэд байхгүй, stream-д л free гэж бичигдсэн дугаар (шинэ хэсгүүдэд дурдагдаагүй) хуучин хэсэгт ашиглагдаж байвал
+    /// validator (spec: устгасан) ба энэ уншигч (хуучин объектыг харна) зөрнө → гарын үсэг зурахаас өмнө татгалзана.
+    /// secs — шинээс хуучин руу.
+    /// </summary>
+    private static void CheckXrefStmFree(List<HybridSection> secs)
+    {
+        for (int i = 0; i < secs.Count; i++)
+        {
+            foreach (var num in secs[i].StmFree)
+            {
+                bool newer = false;
+                for (int j = 0; j < i && !newer; j++) newer = secs[j].All.Contains(num);
+                if (newer) continue;
+                for (int k = i + 1; k < secs.Count; k++)
+                    if (secs[k].Used.Contains(num)) throw new PdfFormatException("malformed PDF: /XRefStm free entry hides an older object");
             }
         }
     }

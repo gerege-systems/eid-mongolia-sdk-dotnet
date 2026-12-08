@@ -400,6 +400,10 @@ internal sealed class Classifier
                     int c = Fin.ByteAt(i);
                     if (c == 0 || c == '%') throw NotSignatureOnly();
                 }
+                // Hybrid хэсэг (docs/specs/hybrid-xref.md §R5): гарын үсгийн дараа аль ч профайл, аль ч алхамд (own, DSS-only, хуримтлагдсан)
+                // үгүй. Манай signer бичдэггүй, Acrobat LTV бичдэг гэх нотолгоо байхгүй; хүснэгтийн free мөр ба stream-ийн /Prev-ийг pdf.js
+                // spec-ээс өөрөөр уншдаг тул нээлттэй үлдээвэл shadow зам болно.
+                if (s.StmStart != 0) throw NotSignatureOnly();
             }
             else
             {
@@ -590,6 +594,13 @@ internal sealed class Classifier
         if (fr is not PRef frr || br is not PRef brr || (frr.Num != brr.Num && !IsNew.Contains(frr.Num))) throw NotSignatureOnly();
         var fc0 = Fin.Deref(frr);
         var bc0 = Base.Deref(brr);
+        // prod профайлд гарын үсгийн дараа Catalog ObjStm руу шилжихгүй/шинээр орохгүй (R8): манай signer, LTV алхам Catalog-ийг шууд
+        // объектоор бичдэг; шахсан Catalog нь ObjStm-ийн задлалтаас хамаарсан шинэ зам нээнэ.
+        if (OwnProfile)
+        {
+            var fe = P.Ent(Fin.Xref, frr.Num);
+            if (fe.Kind == P.EntComp && fe != P.Ent(Base.Xref, brr.Num)) throw NotSignatureOnly();
+        }
         var except = new List<string> { "AcroForm", "DSS", "Perms", "Version" };
         if (DssOnly) except.AddRange(new[] { "Extensions", "Metadata" });
         if (fc0 is not Dictionary<string, object?> fc || bc0 is not Dictionary<string, object?> bc || !SameExcept(bc, fc, except.ToArray())) throw NotSignatureOnly();

@@ -176,6 +176,37 @@ public class SealTests
         Assert.True(stamped); // RFC 3161 timestamp (B-T) + /DSS (B-LT)
     }
 
+    /// <summary>
+    /// Hybrid-reference суурь (testdata/hybrid-xref/01: фонт ObjStm-д, /XRefStm): тамга бүтэн урсгалаар (B-LT) зурагдаж, ValidatePdf
+    /// нь энгийн (Quartz) оролттой ижил дүгнэнэ — signer-ийн зурсан hybrid баримтыг validator хүчингүй гэхгүй.
+    /// </summary>
+    [Fact]
+    public async Task SealOnHybridBaseValidatesLikeClassic()
+    {
+        var (seal, key) = Issue(X509KeyUsageFlags.NonRepudiation, "5EA1B1");
+        using var owned = key;
+        async Task<PdfReport> SealAndValidate(byte[] input)
+        {
+            using var http = new HttpClient(new Pki(seal));
+            var done = await EidPades.SealAsync(input, new SealOptions { SealCert = seal.RawData, Chain = Chain(), SigningTime = SigningTime },
+                (dtbs, _) => Task.FromResult(key.SignHash(dtbs, DSASignatureFormat.Rfc3279DerSequence)), Complete(http));
+            Assert.True(done.Pdf.AsSpan(0, input.Length).SequenceEqual(input));
+            Assert.DoesNotContain("XRefStm", Encoding.Latin1.GetString(done.Pdf, input.Length, done.Pdf.Length - input.Length), StringComparison.Ordinal);
+            return await EidPades.ValidatePdfAsync(done.Pdf, new ValidatePdfOptions
+            {
+                Roots = new[] { RevocationTests.Cert("root").RawData },
+                Time = Now,
+                Offline = true,
+            });
+        }
+        var classic = Assert.Single((await SealAndValidate(Input())).Signatures);
+        var hybrid = Assert.Single((await SealAndValidate(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "testdata", "hybrid-xref", "01-hybrid-base.pdf")))).Signatures);
+        Assert.DoesNotContain("modified_after_signing", hybrid.Problems);
+        Assert.Equal(classic.Indication, hybrid.Indication);
+        Assert.Equal(classic.Problems, hybrid.Problems);
+        Assert.Equal(classic.ExtendedBySignaturesOnly, hybrid.ExtendedBySignaturesOnly);
+    }
+
     [Fact]
     public async Task NonSealCertIsSignerInvalid()
     {
