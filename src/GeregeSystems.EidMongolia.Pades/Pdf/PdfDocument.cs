@@ -308,8 +308,28 @@ internal sealed class PdfDocument
         }
     }
 
-    /// <summary>Hybrid-ийн /XRefStm stream-ийн толинд зөвшөөрөгдөх түлхүүрүүд (validator HybridStmKeys; /Prev нь trailer-ийнхтэй ижил л бол).</summary>
-    private static readonly string[] XrefStmKeys = { "Type", "Size", "W", "Index", "Length", "Filter", "DecodeParms", "Prev" };
+    /// <summary>Hybrid-ийн /XRefStm stream-ийн толинд зөвшөөрөгдөх түлхүүрүүд (validator HybridStmKeys; /Prev /Root /Info /ID нь trailer-ийнхтэй ижил л бол).</summary>
+    private static readonly string[] XrefStmKeys = { "Type", "Size", "W", "Index", "Length", "Filter", "DecodeParms", "Prev", "Root", "Info", "ID" };
+
+    /// <summary>Задалсан хоёр утга бүтцээрээ ижил (массив, толь элемент бүрээр; бусад нь record-ийн тэнцүү байдал).</summary>
+    private static bool SameValue(object? a, object? b)
+    {
+        switch (a)
+        {
+            case PdfArray aa:
+                if (b is not PdfArray ba || aa.Count != ba.Count) return false;
+                for (int i = 0; i < aa.Count; i++)
+                    if (!SameValue(aa[i], ba[i])) return false;
+                return true;
+            case PdfDict ad:
+                if (b is not PdfDict bd || ad.Count != bd.Count) return false;
+                foreach (var kv in ad)
+                    if (!bd.TryGetValue(kv.Key, out var bv) || !SameValue(kv.Value, bv)) return false;
+                return true;
+            default:
+                return Equals(a, b);
+        }
+    }
 
     /// <summary>Нэг classic xref хэсгийн мөрүүд (hybrid шалгалтад): All — бүх мөр (n, f, stream), Used — ашиглагдаж буй (n, offset
     /// &gt; 0, stream-ээс нийлүүлсэн), Table — хүснэгтийн ашиглагдаж буй мөр (offset, gen), StmFree — зөвхөн stream-д free.</summary>
@@ -346,8 +366,12 @@ internal sealed class PdfDocument
         // дагадаг) тайлбарлах тул татгалзана.
         foreach (var key in h.Keys)
             if (Array.IndexOf(XrefStmKeys, key) < 0) throw new PdfFormatException("malformed PDF: /XRefStm stream has key /" + key);
-        if (h.TryGetValue("Prev", out var sp) && (sp is not long spv || trailer.GetValueOrDefault("Prev") is not long tpv || spv != tpv))
-            throw new PdfFormatException("malformed PDF: /XRefStm stream /Prev differs from the trailer");
+        // /Prev /Root /Info /ID байвал тухайн хэсгийн trailer-ийнхтэй яг ижил (Word хуулдаг; /Prev-ийг pdf.js дагадаг); /Size ≤ trailer-ийнх.
+        foreach (var k in new[] { "Prev", "Root", "Info", "ID" })
+            if (h.TryGetValue(k, out var sv) && sv is not null && !SameValue(sv, trailer.GetValueOrDefault(k)))
+                throw new PdfFormatException("malformed PDF: /XRefStm stream /" + k + " differs from the trailer");
+        if (h.GetValueOrDefault("Size") is long hs && (trailer.GetValueOrDefault("Size") is not long tsz || hs > tsz))
+            throw new PdfFormatException("malformed PDF: /XRefStm stream /Size above the trailer");
         sec.Hybrid = true;
         if (h.GetValueOrDefault("W") is not PdfArray ww || ww.Count != 3) throw new PdfFormatException("malformed PDF: /XRefStm W");
         var w = new int[3];
@@ -381,7 +405,7 @@ internal sealed class PdfDocument
                 long f3 = DecodeInt(data, p + w[0] + w[1], w[2]);
                 p += row;
                 long num = first + j;
-                if (num >= 1 << 23 || !seenNums.Add(num) || kind < 0 || kind > 2) throw new PdfFormatException("malformed PDF: /XRefStm entry");
+                if (num >= 1 << 23 || !seenNums.Add(num) || kind < 0 || kind > 2 || (num == 0 && kind != 0)) throw new PdfFormatException("malformed PDF: /XRefStm entry");
                 CheckXrefRow(kind, f2, f3);
                 int x = (int)num;
                 bool use = kind == 2 || (kind == 1 && f2 != 0);
@@ -396,6 +420,8 @@ internal sealed class PdfDocument
                     if (!sec.All.Contains(x)) sec.StmFree.Add(x);
                     continue;
                 }
+                // R2: хүснэгт free (f / n байрлал 0), мөн хэсгийн stream ашиглагдаж буй — spec stream-ийг, pdf.js free-г сонгоно.
+                if (sec.All.Contains(x)) throw new PdfFormatException("malformed PDF: /XRefStm entry in use where the xref table is free");
                 sec.Used.Add(x);
                 count = Math.Max(count, x + 1);
                 if (!table.TryGetValue(x, out var cur) || (!cur.InStream && cur.Offset == 0))

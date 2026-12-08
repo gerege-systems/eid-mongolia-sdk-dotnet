@@ -51,6 +51,17 @@ internal sealed class Incremental
         }
         if (!doc.Trailer.Key("Encrypt").IsNull) throw new PdfFormatException("pades: encrypted PDF");
         if (doc.Trailer.Key("Root").Kind != PdfKind.Dict) throw new PdfFormatException("pades: Catalog missing");
+        // Validator-ийн xref дүрмүүд (ca-eidmongolia-mn docs/specs/hybrid-xref.md R1–R8: hybrid /XRefStm, /Size, давхар мөр, объект 0,
+        // startxref-ийн цонх, аль ч хэсгийн /Encrypt …) — validator-ийн ижил кодоор (PdfView.Open): validator татгалзах файлд гарын үсэг
+        // зурахгүй (DSS revision-ий дараа суурийн харагдац нээгдэхгүй бол «гарын үсгийн дараа өөрчлөгдсөн» болно).
+        try
+        {
+            Validation.PdfView.Open(baseBytes, baseBytes.Length, new Validation.PdfBudget());
+        }
+        catch (Exception e) when (e is not OutOfMemoryException and not OperationCanceledException)
+        {
+            throw new PdfFormatException("pades: PDF cross-reference rejected by the validator rules: " + e.Message, e);
+        }
         bool stream = doc.XrefType switch
         {
             "table" => false,

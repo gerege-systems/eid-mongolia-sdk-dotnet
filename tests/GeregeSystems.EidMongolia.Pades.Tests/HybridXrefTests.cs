@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
@@ -16,8 +17,8 @@ namespace GeregeSystems.EidMongolia.Pades.Tests;
 /// </summary>
 public class HybridXrefTests
 {
-    private const int HybridBaseEnd = 805; // 01-hybrid-base.pdf-ийн урт = 02-ийн гарын үсгийн revision-ий суурь
-    private const int HybridSignedEnd = 1594; // 02-hybrid-signed-mobile.pdf-ийн урт = ByteRange-ийн төгсгөл
+    private const int HybridBaseEnd = 1256; // 01-hybrid-base.pdf-ийн урт = 02-ийн гарын үсгийн revision-ий суурь
+    private const int HybridSignedEnd = 2140; // 02-hybrid-signed-mobile.pdf-ийн урт = ByteRange-ийн төгсгөл
 
     private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "testdata", "hybrid-xref", name));
 
@@ -73,6 +74,8 @@ public class HybridXrefTests
         return broad;
     }
 
+    // ── Validator (PdfView, Revisions) — README-ийн хүснэгт ──
+
     [Theory]
     [InlineData("01-hybrid-base.pdf")]
     [InlineData("02-hybrid-signed-mobile.pdf")]
@@ -81,34 +84,46 @@ public class HybridXrefTests
     public void Opens(string name)
     {
         var v = Open(Fixture(name));
-        // 5 нь зөвхөн /XRefStm-д (ObjStm 6 дотор): хүснэгтийн free мөрийг stream-ийнх орлоно.
+        // 5 нь зөвхөн /XRefStm-д (ObjStm 6 дотор); хуучин хүснэгт 5-ыг free гэдэг — шинэ хэсэг ялна.
         var e = P.Ent(v.Xref, 5);
         Assert.Equal(P.EntComp, e.Kind);
         Assert.Equal(6L, e.Off);
-        var o = v.Deref(new PRef(5, 0));
-        var d = Assert.IsType<Dictionary<string, object?>>(o);
+        var d = Assert.IsType<Dictionary<string, object?>>(v.Deref(new PRef(5, 0)));
         Assert.Equal(new PName("Helvetica"), P.Get(d, "BaseFont"));
     }
 
+    [Fact]
+    public void OpensPlainControl() => Assert.NotNull(Open(Fixture("24-plain-valid.pdf")));
+
+    public static IEnumerable<object[]> Rejected() => new[]
+    {
+        "03-hybrid-conflict.pdf", "05-hybrid-xrefstm-out-of-range.pdf", "06-hybrid-xrefstm-not-xref.pdf",
+        "08-hybrid-later-xrefstm-into-signed.pdf", "09-hybrid-stream-free-hides-older.pdf", "10-hybrid-stm-beyond-size.pdf",
+        "11-hybrid-stm-prev.pdf", "12-hybrid-stm-root.pdf", "13-hybrid-xrefstm-alias.pdf", "14-hybrid-stm-container-beyond-size.pdf",
+        "15-hybrid-stm-gen-overflow.pdf", "16-hybrid-stm-duplicate-row.pdf", "17-hybrid-table-duplicate-row.pdf",
+        "18-plain-inuse-beyond-size.pdf", "19-hybrid-same-section-free.pdf", "20-hybrid-stm-size-above-trailer.pdf",
+        "21-plain-encrypt-older-section.pdf", "22-plain-startxref-outside-1024.pdf", "23-plain-junk-after-eof.pdf",
+        "25-plain-obj0-in-use.pdf", "26-hybrid-stm-obj0-type1.pdf", "27-plain-subsection-1-free.pdf",
+        "29-hybrid-stm-indirect-length.pdf", "30-plain-size-real.pdf",
+    }.Select(n => new object[] { n });
+
     [Theory]
-    [InlineData("03-hybrid-conflict.pdf")]
-    [InlineData("05-hybrid-xrefstm-out-of-range.pdf")]
-    [InlineData("06-hybrid-xrefstm-not-xref.pdf")]
-    [InlineData("08-hybrid-later-xrefstm-into-signed.pdf")]
-    [InlineData("09-hybrid-stream-free-hides-older.pdf")]
-    [InlineData("10-hybrid-stm-beyond-size.pdf")]
-    [InlineData("11-hybrid-stm-prev.pdf")]
-    [InlineData("12-hybrid-stm-root.pdf")]
-    [InlineData("13-hybrid-xrefstm-alias.pdf")]
-    [InlineData("14-hybrid-stm-container-beyond-size.pdf")]
-    [InlineData("15-hybrid-stm-gen-overflow.pdf")]
+    [MemberData(nameof(Rejected))]
     public void RejectsSyntax(string name)
     {
         var ex = Assert.Throws<PdfObjException>(() => Open(Fixture(name)));
         Assert.Equal(PdfObjException.Syntax().Message, ex.Message);
     }
 
-    /// <summary>Mobile signer (PdfIncremental.finish) hybrid суурин дээр classic хүснэгт + /Prev бичнэ, /XRefStm-ийг дамжуулахгүй.</summary>
+    /// <summary>R8: ObjStm-ийн агуулагч үе 0 байх ёстой — 28 нээгдэнэ, харин 5-ыг уншихад алдаа.</summary>
+    [Fact]
+    public void ObjStmContainerGeneration()
+    {
+        var v = Open(Fixture("28-hybrid-objstm-gen1.pdf"));
+        Assert.Throws<PdfObjException>(() => v.Deref(new PRef(5, 0)));
+    }
+
+    /// <summary>Mobile signer (PdfIncremental.finish) Word-ийн hybrid суурин дээр classic хүснэгт + /Prev бичнэ (R6): хоёр профайлд зөвхөн гарын үсэг.</summary>
     [Fact]
     public void MobileSignatureIsSignaturesOnly()
     {
@@ -118,13 +133,24 @@ public class HybridXrefTests
         var got = Later(doc, HybridBaseEnd);
         Assert.True(got.SignaturesOnly);
         Assert.Equal(1, got.Signatures);
-        // prod (own-signer профайл): mobile signer-ийн яг хэлбэр.
         var own = new Revisions(doc, Known(doc), ownProfile: true).Later(HybridBaseEnd);
         Assert.True(own.SignaturesOnly);
         Assert.Equal(1, own.Signatures);
     }
 
-    // ── Signer-ийн уншигч (PdfDocument — Prepare/Seal ба Extract): ижил дүрмээр нийлүүлж, validator-ийн татгалзахыг татгалзана ──
+    /// <summary>R5: гарын үсгийн дараах hybrid хэсэг аль ч профайлд өөрчлөлт (07 — stream-ээр 4-ийг солино, 08 — хуучин stream руу).</summary>
+    [Theory]
+    [InlineData("07-hybrid-later-modifies.pdf")]
+    [InlineData("08-hybrid-later-xrefstm-into-signed.pdf")]
+    public void LaterSectionIsModification(string name)
+    {
+        var doc = Fixture(name);
+        Assert.Equal(LaterChanges.Nothing, Later(doc, HybridSignedEnd));
+        Assert.Equal(LaterChanges.Nothing, new Revisions(doc, Known(doc), ownProfile: true).Later(HybridSignedEnd));
+    }
+
+    // ── Signer-ийн уншигч (PdfDocument; Incremental.Open = Prepare/Seal/DSS) — README: 01, 02, 04, 07, 24 (ба 21, шифрлэлттэй тул
+    // signer татгалзана) нээгдэнэ, бусдыг татгалзана ──
 
     [Theory]
     [InlineData("01-hybrid-base.pdf")]
@@ -133,51 +159,35 @@ public class HybridXrefTests
     [InlineData("07-hybrid-later-modifies.pdf")]
     public void ReaderOpens(string name)
     {
-        var doc = PdfDocument.Open(Fixture(name));
+        var b = Fixture(name);
+        var doc = PdfDocument.Open(b);
         Assert.Equal("table", doc.XrefType);
         var font = doc.Resolve(default, new ObjPtr(5, 0));
         Assert.Equal(PdfKind.Dict, font.Kind);
         Assert.Equal("Helvetica", font.Key("BaseFont").Name);
         Assert.Equal(PdfKind.Dict, doc.Trailer.Key("Root").Kind);
+        Assert.NotNull(Incremental.Open(b));
     }
 
+    [Fact]
+    public void ReaderOpensPlainControl() => Assert.NotNull(Incremental.Open(Fixture("24-plain-valid.pdf")));
+
     [Theory]
-    [InlineData("03-hybrid-conflict.pdf")]
-    [InlineData("05-hybrid-xrefstm-out-of-range.pdf")]
-    [InlineData("06-hybrid-xrefstm-not-xref.pdf")]
-    [InlineData("08-hybrid-later-xrefstm-into-signed.pdf")]
-    [InlineData("09-hybrid-stream-free-hides-older.pdf")]
-    [InlineData("10-hybrid-stm-beyond-size.pdf")]
-    [InlineData("11-hybrid-stm-prev.pdf")]
-    [InlineData("12-hybrid-stm-root.pdf")]
-    [InlineData("13-hybrid-xrefstm-alias.pdf")]
-    [InlineData("14-hybrid-stm-container-beyond-size.pdf")]
-    [InlineData("15-hybrid-stm-gen-overflow.pdf")]
-    public void ReaderRefuses(string name)
+    [MemberData(nameof(Rejected))]
+    public void SignerRefuses(string name)
     {
-        Assert.ThrowsAny<PdfFormatException>(() => PdfDocument.Open(Fixture(name)));
-        var ex = Assert.Throws<EidPadesException>(() => EidPades.Prepare(Fixture(name), PrepOpts()));
-        Assert.Equal("PDF_INVALID", ex.RawCode);
+        var b = Fixture(name);
+        Assert.ThrowsAny<PdfFormatException>(() => Incremental.Open(b));
+        var ex = Assert.Throws<EidPadesException>(() => EidPades.Prepare(b, PrepOpts()));
+        Assert.Contains(ex.RawCode, new[] { "PDF_INVALID", "PDF_ENCRYPTED" });
     }
 
-    /// <summary>
-    /// XRefStm stream-ийн толинд мөрийн бус түлхүүр (/Prev — pdf.js дагадаг) → уншигч татгалзана. 01-ийн stream (431) нь хүснэгтийн
-    /// (545) өмнө, хүснэгтийн мөрүүд түүнээс өмнөх объектуудынх тул 7 байт оруулахад зөвхөн startxref шилжинэ; хяналт — 7 зай.
-    /// </summary>
-    [Theory]
-    [InlineData("/Prev 0", false)]
-    [InlineData("       ", true)]
-    public void ReaderXrefStmDictKeys(string insert, bool opens)
+    /// <summary>28: уншигч ч ObjStm-ийг «6 0 R»-ээр татдаг тул үе 1-тэй агуулагчаас 5 уншигдахгүй (validator-тай ижил).</summary>
+    [Fact]
+    public void ReaderObjStmContainerGeneration()
     {
-        var s = Encoding.Latin1.GetString(Fixture("01-hybrid-base.pdf"));
-        Assert.Contains("<</Type/XRef/Size 8/", s, StringComparison.Ordinal);
-        Assert.EndsWith("startxref\n545\n%%EOF\n", s, StringComparison.Ordinal);
-        var doc = Encoding.Latin1.GetBytes(s.Replace("<</Type/XRef/Size 8/", "<</Type/XRef/Size 8" + insert + "/", StringComparison.Ordinal)
-            .Replace("startxref\n545\n", "startxref\n552\n", StringComparison.Ordinal));
-        if (opens)
-            Assert.Equal("Helvetica", PdfDocument.Open(doc).Resolve(default, new ObjPtr(5, 0)).Key("BaseFont").Name);
-        else
-            Assert.ThrowsAny<PdfFormatException>(() => PdfDocument.Open(doc));
+        var doc = PdfDocument.Open(Fixture("28-hybrid-objstm-gen1.pdf"));
+        Assert.ThrowsAny<PdfFormatException>(() => doc.Resolve(default, new ObjPtr(5, 0)));
     }
 
     private static PrepareOptions PrepOpts()
@@ -187,9 +197,8 @@ public class HybridXrefTests
     }
 
     /// <summary>
-    /// Hybrid суурин дээрх манай гарын үсгийн revision (R6): classic хүснэгт + /Prev (hybrid хүснэгтийн байрлал), /XRefStm-гүй —
-    /// 02-ийн хэлбэр; шинэ дугаар stream-ийн объекттой давхцахгүй (/Size 8-аас), validator (own ба өргөн профайл) зөвхөн гарын үсэг
-    /// гэж ангилна.
+    /// Word-ийн hybrid суурин дээрх манай гарын үсгийн revision (R6): classic хүснэгт + /Prev (hybrid хэсгийн байрлал), /XRefStm-гүй,
+    /// stream/ObjStm-ийн объектуудыг дахин бичихгүй — 02-ийн хэлбэр; validator (өргөн ба own профайл) зөвхөн гарын үсэг гэж ангилна.
     /// </summary>
     [Fact]
     public void PrepareOnHybridWritesClassicRevision()
@@ -198,14 +207,14 @@ public class HybridXrefTests
         Assert.NotEmpty(EidPades.Prepare(input, PrepOpts()).Dtbs); // Prechecks + бүтэн Prepare hybrid оролтыг хүлээн авна
         var pdf = SignatureRevision.Prepare(input, new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.FromHours(8)), "TEST", "").Pdf;
         Assert.True(pdf.AsSpan(0, input.Length).SequenceEqual(input));
+        var head = Encoding.Latin1.GetString(input);
+        var startxref = head.Substring(head.LastIndexOf("startxref", StringComparison.Ordinal) + 9).Trim().Split('\r', '\n')[0];
         var tail = Encoding.Latin1.GetString(pdf, input.Length, pdf.Length - input.Length);
         Assert.Contains("\nxref\n", tail, StringComparison.Ordinal);
-        Assert.Contains("/Prev 545 >>", tail, StringComparison.Ordinal);
+        Assert.Contains("/Prev " + startxref + " >>", tail, StringComparison.Ordinal);
         Assert.DoesNotContain("XRefStm", tail, StringComparison.Ordinal);
         Assert.DoesNotContain("/Type /XRef", tail, StringComparison.Ordinal);
-        Assert.DoesNotContain("\n5 0 obj", tail, StringComparison.Ordinal);
-        Assert.DoesNotContain("\n6 0 obj", tail, StringComparison.Ordinal);
-        Assert.DoesNotContain("\n7 0 obj", tail, StringComparison.Ordinal);
+        foreach (var n in new[] { 5, 6, 7, 8 }) Assert.DoesNotContain("\n" + n + " 0 obj", tail, StringComparison.Ordinal);
         var got = Later(pdf, input.Length);
         Assert.True(got.SignaturesOnly);
         Assert.Equal(1, got.Signatures);
@@ -214,25 +223,14 @@ public class HybridXrefTests
         Assert.True(new Revisions(pdf, known, ownProfile: true).Later(input.Length).SignaturesOnly);
     }
 
-    /// <summary>Extract (ValidatePdf-ийн уншигч) 02-ийн гарын үсгийг (8 0 obj, ByteRange [0 947 1013 581]) олно.</summary>
+    /// <summary>Extract (ValidatePdf-ийн уншигч) 02-ийн гарын үсгийг (10 0 obj, ByteRange [0 1399 1465 675]) олно.</summary>
     [Fact]
     public void ExtractFindsMobileSignature()
     {
         var (sigs, _) = Extract.Run(Fixture("02-hybrid-signed-mobile.pdf"), CancellationToken.None);
         var sig = Assert.Single(sigs);
-        Assert.Equal(8, sig.ObjNum);
-        Assert.Equal(new long[] { 0, 947, 1013, 581 }, sig.ByteRange);
+        Assert.Equal(10, sig.ObjNum);
+        Assert.Equal(new long[] { 0, 1399, 1465, 675 }, sig.ByteRange);
         Assert.True(sig.CoversWhole);
-    }
-
-    [Theory]
-    [InlineData("07-hybrid-later-modifies.pdf")]
-    [InlineData("08-hybrid-later-xrefstm-into-signed.pdf")]
-    public void LaterSectionIsModification(string name)
-    {
-        // R5: гарын үсгийн дараах hybrid хэсэг аль ч профайлд өөрчлөлт (07 — stream-ээр 4-ийг солино, 08 — хуучин stream руу).
-        var doc = Fixture(name);
-        Assert.Equal(LaterChanges.Nothing, Later(doc, HybridSignedEnd));
-        Assert.Equal(LaterChanges.Nothing, new Revisions(doc, Known(doc), ownProfile: true).Later(HybridSignedEnd));
     }
 }
