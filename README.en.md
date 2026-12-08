@@ -4,7 +4,7 @@
 
 The **eID Mongolia** .NET (C#) SDK for relying-party (RP) backends: citizen authentication (push, QR, Web2App), signing
 sessions, cryptographic validation of the responses (chain, ACSP_V2 / RAW_DIGEST, OCSP), PDF signature registration,
-organisation / person / e-Seal / USB token / share services, «My QR», the «Sign in with eID» button backend (with an
+organisation / person / e-Seal / USB token services, «My QR», the «Sign in with eID» button backend (with an
 ASP.NET Core adapter), and client-side PAdES — the PDF document **never goes to the eID server** (Smart-ID model): the
 document is prepared on the client (`Prepare`), only the 32-byte hash (DTBS) is signed by the citizen's phone or a USB
 token, and the signature is embedded into the PDF on the client (`CompleteAsync`; PAdES-BASELINE-LT — RFC 3161 timestamp,
@@ -19,7 +19,7 @@ Full documentation: <https://developer.eidmongolia.mn/#overview>.
 
 | Package (NuGet) | What | Dependencies |
 |---|---|---|
-| `GeregeSystems.EidMongolia` | RP SDK: `EidClient` (Auth, Sign, Session, Validator, PDF registration, Organization, Person, Seal, Token, Share, «My QR»), `OcspRevocationChecker`, `EidLoginHandler` | — |
+| `GeregeSystems.EidMongolia` | RP SDK: `EidClient` (Auth, Sign, Session, Validator, PDF registration, Organization, Person, Seal, Token, «My QR»), `OcspRevocationChecker`, `EidLoginHandler` | — |
 | `GeregeSystems.EidMongolia.AspNetCore` | `services.AddEidMongolia(...)`, `app.MapEidLogin(...)` | core + the ASP.NET Core shared framework |
 | `GeregeSystems.EidMongolia.Pades` | Client-side PAdES: `EidPades.Prepare` / `CompleteAsync` / `SealAsync` / `Registration`; PDF validation `ValidatePdfAsync` | core + `System.Security.Cryptography.Pkcs` (Microsoft) |
 
@@ -178,7 +178,7 @@ PdfSignatureRegistered ok = await client.Pdf.RegisterSignatureAsync(new PdfSigna
 
 Error codes: `PdfErrorCodes`.
 
-### Organisation, person, seal, token, share
+### Organisation, person, seal, token
 
 - **Organisation** — `client.Organization.GetRepresentationsAsync(personEtsi)` (which organisations the citizen may
   represent — for `OnBehalfOf` / `ClaimedRole`), `SealGrantsAsync(personEtsi)`.
@@ -220,8 +220,6 @@ Error codes: `PdfErrorCodes`.
   `CertificateInfoAsync`, `TokenService.VerifyTokenCertificates`, token authentication `AuthChallengeAsync` → sign on the
   token → `AuthVerifyAsync` (checks the digest, signature and chain locally before calling the CA),
   `TokenService.TokenAuthDigest`.
-- **Share** — `client.ShareAsync(new ShareRequest { File = signedPdf, Filename = "Contract.pdf", To = new[] { "user@example.mn" } })`
-  (sends a signed PDF to 1–5 recipients by eID e-mail), `ShareInfoAsync()` (limits).
 
 ### «Sign in with eID» button backend (`EidLoginHandler`, ASP.NET Core)
 
@@ -478,7 +476,7 @@ thisUpdate ≥ now − 24 h).
 `EidPades.SealAsync` — embeds a PAdES-BASELINE-LT signature into a PDF using an organization seal certificate. No citizen, PIN or app
 is involved: the SDK prepares the DTBS (without a verify page — seals are not registered at the CA's `/verify/{docId}`) and calls your delegate;
 the delegate makes the CA `POST /seal/{orgEtsi}` call with the RP backend's own `HttpClient` and returns `signature.value`.
-The Pades package itself has no HTTP client — the delegate can call core's `client.Seal.SealAsync` directly (see «Organisation, person, seal, token, share» above); the example below uses hand-written HTTP.
+The Pades package itself has no HTTP client — the delegate can call core's `client.Seal.SealAsync` directly (see «Organisation, person, seal, token» above); the example below uses hand-written HTTP.
 
 **The seal is visible by default** (same as Go `SealPDF` and TS `sealPdf`; the Go repo's `pades/APPEARANCE_SPEC.md` §6):
 an organization seal stamp on the document's last (non-eID-verify) page — name, "Sealed with eID Mongolia" / «eID Mongolia-аар тамгалсан», date; no QR,
@@ -621,7 +619,6 @@ string json = rep.ToJson();
 | Organisation, person (PKI_READ) | ✓ | ✓ | ✓ |
 | e-Seal: certificate, seal grants, seal a digest, seal a PDF | ✓ | ✓ | ✓ |
 | USB token (certificate, authentication) | ✓ | ✓ | ✓ |
-| Share | ✓ | ✓ | ✓ |
 | «My QR» | ✓ | ✓ | ✓ |
 | «Sign in with eID» backend | ✓ (+ ASP.NET Core) | ✓ (`net/http`) | ✓ (+ `<eid-login-button>`) |
 | PAdES prepare / complete / suggestPlacement / registration body | ✓ | ✓ | ✓ |

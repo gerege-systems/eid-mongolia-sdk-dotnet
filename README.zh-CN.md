@@ -3,7 +3,7 @@
 # eid-mongolia-sdk-dotnet
 
 **eID Mongolia** 的 .NET (C#) SDK，面向依赖方（relying party，RP）后端：公民身份认证（push、QR、Web2App）、签名会话、
-对响应进行密码学验证（证书链、ACSP_V2 / RAW_DIGEST、OCSP）、PDF 签名登记、机构 / 个人 / e-Seal / USB 令牌 / share 服务、
+对响应进行密码学验证（证书链、ACSP_V2 / RAW_DIGEST、OCSP）、PDF 签名登记、机构 / 个人 / e-Seal / USB 令牌服务、
 “我的 QR”、“使用 eID 登录”按钮后端（附 ASP.NET Core 适配器），以及客户端 PAdES——PDF 文档**绝不会发送到 eID 服务器**
 （Smart-ID 模式）：文档在客户端准备（`Prepare`），只有 32 字节的哈希（DTBS）交由公民的手机或 USB 令牌签名，签名再由客户端
 嵌入 PDF（`CompleteAsync`；PAdES-BASELINE-LT——RFC 3161 时间戳、OCSP/CRL、DSS）。
@@ -17,7 +17,7 @@ wire、登录后端）。
 
 | 包（NuGet） | 内容 | 依赖 |
 |---|---|---|
-| `GeregeSystems.EidMongolia` | RP SDK：`EidClient`（Auth、Sign、Session、Validator、PDF 登记、Organization、Person、Seal、Token、Share、“我的 QR”）、`OcspRevocationChecker`、`EidLoginHandler` | — |
+| `GeregeSystems.EidMongolia` | RP SDK：`EidClient`（Auth、Sign、Session、Validator、PDF 登记、Organization、Person、Seal、Token、“我的 QR”）、`OcspRevocationChecker`、`EidLoginHandler` | — |
 | `GeregeSystems.EidMongolia.AspNetCore` | `services.AddEidMongolia(...)`、`app.MapEidLogin(...)` | core + ASP.NET Core 共享框架 |
 | `GeregeSystems.EidMongolia.Pades` | 客户端 PAdES：`EidPades.Prepare` / `CompleteAsync` / `SealAsync` / `Registration`；PDF 验证 `ValidatePdfAsync` | core + `System.Security.Cryptography.Pkcs`（Microsoft） |
 
@@ -173,7 +173,7 @@ PdfSignatureRegistered ok = await client.Pdf.RegisterSignatureAsync(new PdfSigna
 
 错误码：`PdfErrorCodes`。
 
-### 机构、个人、印章、令牌、share
+### 机构、个人、印章、令牌
 
 - **机构**——`client.Organization.GetRepresentationsAsync(personEtsi)`（公民可代表哪些机构——用于 `OnBehalfOf` /
   `ClaimedRole`）、`SealGrantsAsync(personEtsi)`。
@@ -212,8 +212,6 @@ PdfSignatureRegistered ok = await client.Pdf.RegisterSignatureAsync(new PdfSigna
 - **USB 令牌**——`client.Token.IssueCertificateAsync` / `PreviewCertificateAsync` / `CertificateResultAsync` /
   `CertificateInfoAsync`、`TokenService.VerifyTokenCertificates`，令牌认证 `AuthChallengeAsync` → 在令牌上签名 →
   `AuthVerifyAsync`（调用 CA 之前在本地核对摘要、签名和证书链）、`TokenService.TokenAuthDigest`。
-- **Share**——`client.ShareAsync(new ShareRequest { File = signedPdf, Filename = "Contract.pdf", To = new[] { "user@example.mn" } })`
-  （通过 eID 邮件将已签名 PDF 发送给 1–5 位收件人）、`ShareInfoAsync()`（限额）。
 
 ### “使用 eID 登录”按钮后端（`EidLoginHandler`，ASP.NET Core）
 
@@ -465,7 +463,7 @@ thisUpdate ≥ 当前 − 24 小时）。
 `EidPades.SealAsync`——使用机构印章证书向 PDF 嵌入 PAdES-BASELINE-LT 签名。不涉及公民、PIN 和 App：
 SDK 准备好 DTBS（不含验证页——印章不会登记到 CA 的 `/verify/{docId}`）后调用你的 delegate；
 delegate 使用 RP 后端自己的 `HttpClient` 向 CA 发起 `POST /seal/{orgEtsi}`，并返回 `signature.value`。
-Pades 包本身不包含 HTTP client——委托中可直接调用 core 的 `client.Seal.SealAsync`（见上文“机构、个人、印章、令牌、share”）；下面的示例使用手写 HTTP。
+Pades 包本身不包含 HTTP client——委托中可直接调用 core 的 `client.Seal.SealAsync`（见上文“机构、个人、印章、令牌”）；下面的示例使用手写 HTTP。
 
 **印章默认可见**（与 Go 的 `SealPDF`、TS 的 `sealPdf` 一致；Go 仓库的 `pades/APPEARANCE_SPEC.md` §6）：
 在文档最后一页（非 eID 验证页）显示机构印章——名称、“eID Mongolia-аар тамгалсан” / "Sealed with
@@ -594,7 +592,6 @@ string json = rep.ToJson();
 | 机构、个人（PKI_READ） | ✓ | ✓ | ✓ |
 | e-Seal：证书、印章授权、对摘要盖章、对 PDF 盖章 | ✓ | ✓ | ✓ |
 | USB 令牌（证书、认证） | ✓ | ✓ | ✓ |
-| Share | ✓ | ✓ | ✓ |
 | “我的 QR” | ✓ | ✓ | ✓ |
 | “使用 eID 登录”后端 | ✓（+ ASP.NET Core） | ✓（`net/http`） | ✓（+ `<eid-login-button>`） |
 | PAdES prepare / complete / suggestPlacement / 登记请求体 | ✓ | ✓ | ✓ |
