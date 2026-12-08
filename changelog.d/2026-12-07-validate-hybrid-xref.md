@@ -22,7 +22,7 @@
   `Validation/Revisions.cs` (`Structure`, `Catalog`), `Pdf/PdfDocument.cs` (`MergeXrefStm`, `CheckXrefStmFree`,
   `CheckHybridSize`), `Pdf/Incremental.cs` (`Open`),
   `tests/GeregeSystems.EidMongolia.Pades.Tests/{HybridXrefTests,SealTests}.cs`,
-  `testdata/hybrid-xref/` (CA репогийн fixture-ийн байт-ижил хуулбар + README, `gen.py`).
+  `testdata/hybrid-xref/` (CA репогийн fixture-ийн байт-ижил хуулбар + README, `gen.py`; 31 — R9 predictor: `RejectsSyntax`, `SignerRefuses`).
 - **Шалгасан:** PR-ийн CI (`HybridXrefTests` — README-ийн дүн: validator 01/02/04/07/24 нээгдэнэ, 03/05/06/08–23/25–27/29/30
   syntax, 28 нээгдэж 5 уншигдахгүй, 02 = зөвхөн 1 гарын үсэг өргөн ба own профайлд, 07/08 = өөрчлөлт хоёр профайлд; signer
   01/02/04/07/24-ийг нээж бусдыг татгалзана; Word суурин дээрх revision-ий хэлбэр; Extract 02-ийн гарын үсгийг олно;

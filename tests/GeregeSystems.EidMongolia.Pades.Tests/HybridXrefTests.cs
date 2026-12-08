@@ -104,7 +104,7 @@ public class HybridXrefTests
         "18-plain-inuse-beyond-size.pdf", "19-hybrid-same-section-free.pdf", "20-hybrid-stm-size-above-trailer.pdf",
         "21-plain-encrypt-older-section.pdf", "22-plain-startxref-outside-1024.pdf", "23-plain-junk-after-eof.pdf",
         "25-plain-obj0-in-use.pdf", "26-hybrid-stm-obj0-type1.pdf", "27-plain-subsection-1-free.pdf",
-        "29-hybrid-stm-indirect-length.pdf", "30-plain-size-real.pdf",
+        "29-hybrid-stm-indirect-length.pdf", "30-plain-size-real.pdf", "31-hybrid-stm-predictor-colors2-bpc16.pdf",
     }.Select(n => new object[] { n });
 
     [Theory]
