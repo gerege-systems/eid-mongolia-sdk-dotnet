@@ -32,9 +32,9 @@ validator, OCSP, wire, login backend) шалгадаг.
 [nuget.org](https://www.nuget.org/profiles/geregecore)-оос:
 
 ```bash
-dotnet add package GeregeSystems.EidMongolia --version 0.21.0             # RP SDK
-dotnet add package GeregeSystems.EidMongolia.AspNetCore --version 0.21.0  # ASP.NET Core-д (core-ийг дагуулна)
-dotnet add package GeregeSystems.EidMongolia.Pades --version 0.21.0       # client-side PAdES (core-ийг дагуулна)
+dotnet add package GeregeSystems.EidMongolia --version 0.22.0             # RP SDK
+dotnet add package GeregeSystems.EidMongolia.AspNetCore --version 0.22.0  # ASP.NET Core-д (core-ийг дагуулна)
+dotnet add package GeregeSystems.EidMongolia.Pades --version 0.22.0       # client-side PAdES (core-ийг дагуулна)
 ```
 
 Хувилбар бүрийн `.nupkg` (+ `.snupkg` symbols) [GitHub Releases](https://github.com/gerege-systems/eid-mongolia-sdk-dotnet/releases)-д
@@ -596,7 +596,7 @@ string json = rep.ToJson();
 
 ## Go / TS-тэй харьцуулсан дэмжлэг
 
-| Боломж | .NET 0.21.0 | Go | TS |
+| Боломж | .NET 0.22.0 | Go | TS |
 |---|---|---|---|
 | Client, алдаа, замын хүснэгт, discovery | ✓ | ✓ | ✓ |
 | Нэвтрэлт: push, device link (QR / Web2App / App2App), QR ticker | ✓ | ✓ | ✓ |
