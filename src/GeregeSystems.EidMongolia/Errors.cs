@@ -709,7 +709,7 @@ public static class EidErrorCodes
     public const string SealNotFound = "SEAL_NOT_FOUND";
     /// <summary>409 (тамганы бүртгэл): тамгалах үед нөөцөлсөн docId/revIndex бүртгэлийнхтэй таарахгүй.</summary>
     public const string SealDocMismatch = "SEAL_DOC_MISMATCH";
-    /// <summary>409 (тамганы бүртгэл): docID-г өөр, бүртгэгдээгүй QR тамга бага байрлалд нөөцөлсөн (бүртгэгдсэний эсвэл 7 хоногийн дараа).</summary>
+    /// <summary>409 (тамганы бүртгэл): docID-г өөр, бүртгэгдээгүй QR тамга бага байрлалд нөөцөлсөн (бүртгэгдсэний эсвэл нөөцөлснөөс 24 цагийн дараа).</summary>
     public const string DocIdReserved = "DOC_ID_RESERVED";
 
     /// <summary>Түр (давтаж болох) алдааны кодууд — <see cref="EidException.Retryable"/>.</summary>

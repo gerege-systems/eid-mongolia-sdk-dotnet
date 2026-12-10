@@ -157,8 +157,9 @@ public sealed partial class SealService
     /// <summary>
     /// <c>POST /seal/{orgEtsi}</c> <c>{digest, hashType: SHA256, docId, revIndex}</c> (CA V158; Go <c>SealForDocument</c>, TS
     /// <c>sealForDocument</c>): <see cref="SealAsync"/>-тэй ижил, нэмээд QR-тэй тамганы баримтын нөөц — дардасны QR
-    /// (<c>/verify/&lt;docId&gt;/&lt;revIndex&gt;</c>) өөр гарын үсгийн бүртгэлд «хулгайлагдахгүй» (CA: бүртгэгдээгүй нөөц 7 хоногийн
-    /// турш тэр docId-ийн дараагийн байрлалын бүртгэлийг DOC_ID_CONFLICT / DOC_ID_RESERVED-ээр хаана). Зөвхөн SHA-256 digest.
+    /// (<c>/verify/&lt;docId&gt;/&lt;revIndex&gt;</c>) өөр гарын үсгийн бүртгэлд «хулгайлагдахгүй» (CA: бүртгэгдээгүй нөөц 24 цагийн
+    /// турш тэр docId-ийн дараагийн байрлалын бүртгэлийг DOC_ID_CONFLICT / DOC_ID_RESERVED-ээр хаана; бүртгэх эрх 7 хоног ч
+    /// 24 цагаас хойш бүртгэвэл байрлалаа алдсан байж болно). Зөвхөн SHA-256 digest.
     /// Бүртгэлийн docID/revIndex нөөцтэй таарахгүй бол <see cref="RegisterSealedPdfAsync"/> 409 SEAL_DOC_MISMATCH.
     /// <c>EidPades.SealAsync</c> (<c>SealOptions.Qr</c>) үүнийг дуудна.
     /// </summary>
