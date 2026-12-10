@@ -181,7 +181,7 @@ PdfSignatureRegistered ok = await client.Pdf.RegisterSignatureAsync(new PdfSigna
   `SummaryAsync`、`ChildrenAsync`。
 - **机构印章（e-Seal）**——`client.Seal.CertificateAsync(orgEtsi)`、`RequestCertificateAsync` /
   `CertificateRequestAsync` / `WaitForCertificateAsync`、`SealAsync(orgEtsi, digest)`（核对返回的 ECDSA 签名和 e-Seal 证书
-  配置）、印章授权 `RequestGrantAsync` / `GrantStatusAsync` / `WaitForGrantAsync`、`SealService.IsSealCertificate`。
+  配置）、`SealBatchAsync(orgEtsi, items)`（`POST /seal/{orgEtsi}/batch`：一次请求 1–100 个 digest，`Signatures[i]` 对应 `items[i]` 且逐个验签；全有或全无；限流按 digest 计，每分钟 300；503 `SEAL_BATCH_TIMEOUT` 可重试）、印章授权 `RequestGrantAsync` / `GrantStatusAsync` / `WaitForGrantAsync`、`SealService.IsSealCertificate`。
   为 PDF 加盖印章：
 
   ```csharp

@@ -186,7 +186,9 @@ Error codes: `PdfErrorCodes`.
   `SummaryAsync`, `ChildrenAsync`.
 - **Organisation seal (e-Seal)** — `client.Seal.CertificateAsync(orgEtsi)`, `RequestCertificateAsync` /
   `CertificateRequestAsync` / `WaitForCertificateAsync`, `SealAsync(orgEtsi, digest)` (checks the returned ECDSA signature
-  and the e-Seal profile), seal grants `RequestGrantAsync` / `GrantStatusAsync` / `WaitForGrantAsync`,
+  and the e-Seal profile), `SealBatchAsync(orgEtsi, items)` (`POST /seal/{orgEtsi}/batch`: 1–100 digests in one request,
+  `Signatures[i]` belongs to `items[i]` and every signature is verified; all-or-nothing; rate limit counted per digest, 300/min;
+  503 `SEAL_BATCH_TIMEOUT` is retryable), seal grants `RequestGrantAsync` / `GrantStatusAsync` / `WaitForGrantAsync`,
   `SealService.IsSealCertificate`. Sealing a PDF:
 
   ```csharp

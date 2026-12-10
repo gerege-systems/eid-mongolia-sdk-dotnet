@@ -89,6 +89,7 @@ internal static class RpRoutes
     public static readonly RpRoute SealCertificateRequest = new("POST", "/seal/certificate/{orgEtsi}");
     public static readonly RpRoute SealCertificateRequestStatus = new("GET", "/seal/certificate/{orgEtsi}/requests/{requestId}");
     public static readonly RpRoute Seal = new("POST", "/seal/{orgEtsi}");
+    public static readonly RpRoute SealBatch = new("POST", "/seal/{orgEtsi}/batch");
     public static readonly RpRoute SealRegistrations = new("POST", "/seal/{orgEtsi}/registrations");
     public static readonly RpRoute SealGrants = new("POST", "/seal/grants");
     public static readonly RpRoute SealGrantStatus = new("GET", "/seal/grants/{grantId}");
@@ -111,7 +112,7 @@ internal static class RpRoutes
         PersonCertificates, PersonDevices, PersonActivity, PersonSummary, PersonChildren,
         TokenCertificate, TokenCertificateResult,
         TokenAuthChallenge, TokenAuthVerify,
-        SealCertificate, SealCertificateRequest, SealCertificateRequestStatus, Seal, SealRegistrations,
+        SealCertificate, SealCertificateRequest, SealCertificateRequestStatus, Seal, SealBatch, SealRegistrations,
         SealGrants, SealGrantStatus, OrgSealGrants,
     };
 

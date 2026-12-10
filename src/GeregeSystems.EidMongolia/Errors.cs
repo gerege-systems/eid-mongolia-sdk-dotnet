@@ -678,6 +678,8 @@ public static class EidErrorCodes
     public const string SealRequestNotFound = "SEAL_REQUEST_NOT_FOUND";
     /// <summary>503: тамганы үйлчилгээ унтраалттай (давтахгүй).</summary>
     public const string SealServiceDisabled = "SEAL_SERVICE_DISABLED";
+    /// <summary>503: batch тамга 60 с-д дуусаагүй, юу ч тамгалагдаагүй (давтаж болно).</summary>
+    public const string SealBatchTimeout = "SEAL_BATCH_TIMEOUT";
     /// <summary>403: RP бүртгэлгүй (тамганы эрхийн хүсэлт).</summary>
     public const string RpNotRegistered = "RP_NOT_REGISTERED";
     /// <summary>403: иргэн байгууллагын захирал биш.</summary>
@@ -711,7 +713,7 @@ public static class EidErrorCodes
     public const string DocIdReserved = "DOC_ID_RESERVED";
 
     /// <summary>Түр (давтаж болох) алдааны кодууд — <see cref="EidException.Retryable"/>.</summary>
-    public static IReadOnlyList<string> RetryableCodes { get; } = new[] { RateLimited, StateUnavailable, IssuancePending };
+    public static IReadOnlyList<string> RetryableCodes { get; } = new[] { RateLimited, StateUnavailable, IssuancePending, SealBatchTimeout };
 
     /// <summary><c>onBehalfOf</c> урсгалын бүх татгалзлын код.</summary>
     public static IReadOnlyList<string> OnBehalfErrorCodes { get; } = new[]

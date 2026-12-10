@@ -16,7 +16,7 @@ public class RouteTests
     public void RouteTableMirrorsGo()
     {
         // Go routes.go rpRoutes — 33 зам (CA V158 тамганы бүртгэлтэй), давхардалгүй.
-        Assert.Equal(32, RpRoutes.All.Count);
+        Assert.Equal(33, RpRoutes.All.Count);
         Assert.Equal(RpRoutes.All.Count, RpRoutes.All.Select(r => r.Method + " " + r.Path).Distinct().Count());
         Assert.All(RpRoutes.All, r => Assert.Contains(r.Method, new[] { "GET", "POST" }));
         Assert.All(RpRoutes.All, r => Assert.StartsWith("/", r.Path, StringComparison.Ordinal));
@@ -51,6 +51,7 @@ public class RouteTests
     [InlineData("/seal/certificate/NTRMN-1/requests/abc", "/seal/certificate/…/requests/…")]
     [InlineData("/seal/grants/g1", "/seal/grants/…")]
     [InlineData("/seal/NTRMN-1", "/seal/…")]
+    [InlineData("/seal/NTRMN-1/batch", "/seal/…/batch")]
     [InlineData("/session/abc", "/session/abc")]
     [InlineData("/.well-known/eid", "/.well-known/eid")]
     public void MaskPathHidesIdentifiers(string path, string want)
@@ -324,6 +325,26 @@ public class ContractTests
         }
         var ca = codes.EnumerateArray().Select(x => x.GetString()!).Distinct().OrderBy(x => x, StringComparer.Ordinal);
         Assert.Equal(ca, SealRegisterErrorCodes.All.Distinct().OrderBy(x => x, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// CA (2026-12-10): endpoints.seal.seal_batch = "POST &lt;base&gt;/seal/{orgEtsi}/batch …" нь <see cref="RpRoutes.SealBatch"/>-тэй
+    /// таарна; SDK-ийн <see cref="SealService.MaxSealBatch"/> тайлбарт нэрлэсэн дээд хэмжээтэй (100) тэнцүү.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Contract")]
+    public async Task SealBatchMatchesDiscovery()
+    {
+        if (await DiscoveryAsync() is not { } d)
+        {
+            return;
+        }
+        var rpBase = d.GetProperty("rp_api_base").GetString();
+        var seal = d.GetProperty("endpoints").GetProperty("seal");
+        var desc = seal.TryGetProperty("seal_batch", out var sb) ? sb.GetString() ?? "" : "";
+        Assert.True(desc.StartsWith("POST " + rpBase + RpRoutes.SealBatch.Path, StringComparison.Ordinal), "endpoints.seal.seal_batch: " + desc);
+        Assert.Contains("SEAL_BATCH_TIMEOUT", desc, StringComparison.Ordinal);
+        Assert.Equal(100, SealService.MaxSealBatch);
     }
 
     /// <summary>

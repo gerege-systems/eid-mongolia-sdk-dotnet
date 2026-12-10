@@ -32,6 +32,9 @@ public sealed partial class SealService
     /// <summary>Poll хоорондын анхдагч зай (CA зөвлөмж 2–5 с).</summary>
     public static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(3);
 
+    /// <summary><see cref="SealBatchAsync"/>-ийн нэг хүсэлтийн дээд digest тоо (CA).</summary>
+    public const int MaxSealBatch = 100;
+
     private readonly EidClient _c;
 
     internal SealService(EidClient c) => _c = c;
@@ -147,30 +150,7 @@ public sealed partial class SealService
     public async Task<SealResult> SealAsync(string orgEtsi, byte[] digest, string? hashAlgorithm = null, SealDigestOptions? options = null,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(digest);
-        var hash = string.IsNullOrEmpty(hashAlgorithm) ? HashAlgorithms.Sha256 : hashAlgorithm;
-        var size = EidCrypto.HashSize(hash);
-        if (size == 0)
-        {
-            throw new ArgumentException("eid: seal: дэмжигдээгүй hashAlgorithm: " + hash, nameof(hashAlgorithm));
-        }
-        if (digest.Length != size)
-        {
-            throw new ArgumentException("eid: seal: digest нь " + hash + "-ийн урт (" + size + " байт) байх ёстой", nameof(digest));
-        }
-        var docId = options?.DocId is { Length: > 0 } d ? d : null;
-        var revIndex = options?.RevIndex is { } ri && ri != 0 ? ri : (int?)null;
-        if ((docId is null) != (revIndex is null) || revIndex is < 1)
-        {
-            throw new ArgumentException("eid: seal: DocId ба RevIndex (≥ 1) хоёулаа эсвэл аль нь ч үгүй", nameof(options));
-        }
-        var body = new SealWireRequest
-        {
-            Digest = Convert.ToBase64String(digest),
-            HashType = hash.Replace("-", "", StringComparison.Ordinal),
-            DocId = docId,
-            RevIndex = revIndex,
-        };
+        var body = WireItem(digest, hashAlgorithm, options);
         var path = RpRoutes.Seal.Expand(orgEtsi);
         var raw = await _c.Http.PostRawAsync(path, body, null, ct).ConfigureAwait(false);
         var r = EidHttp.Decode<SealWireResponse>(raw, "POST", path);
@@ -208,6 +188,139 @@ public sealed partial class SealService
             OrgEtsi = r!.OrgEtsi ?? "",
             Signature = sig,
             SignatureAlgorithm = r.Signature!.SignatureAlgorithm ?? "",
+            Certificate = certDer,
+            CertificateLevel = r.Cert!.CertificateLevel ?? "",
+            SealedAt = r.SealedAt,
+            Raw = RawJson.Element(raw),
+        };
+    }
+
+    /// <summary>
+    /// <see cref="SealAsync"/> / <see cref="SealBatchAsync"/>-ийн нэг digest-ийн шалгалт + wire хэлбэр (hash, digest-ийн урт,
+    /// docId/revIndex хос). Хүсэлт явуулахаас өмнө <see cref="ArgumentException"/>.
+    /// </summary>
+    private static SealWireRequest WireItem(byte[] digest, string? hashAlgorithm, SealDigestOptions? options)
+    {
+        ArgumentNullException.ThrowIfNull(digest);
+        var hash = string.IsNullOrEmpty(hashAlgorithm) ? HashAlgorithms.Sha256 : hashAlgorithm;
+        var size = EidCrypto.HashSize(hash);
+        if (size == 0)
+        {
+            throw new ArgumentException("eid: seal: дэмжигдээгүй hashAlgorithm: " + hash, nameof(hashAlgorithm));
+        }
+        if (digest.Length != size)
+        {
+            throw new ArgumentException("eid: seal: digest нь " + hash + "-ийн урт (" + size + " байт) байх ёстой", nameof(digest));
+        }
+        var docId = options?.DocId is { Length: > 0 } d ? d : null;
+        var revIndex = options?.RevIndex is { } ri && ri != 0 ? ri : (int?)null;
+        if ((docId is null) != (revIndex is null) || revIndex is < 1)
+        {
+            throw new ArgumentException("eid: seal: DocId ба RevIndex (≥ 1) хоёулаа эсвэл аль нь ч үгүй", nameof(options));
+        }
+        return new SealWireRequest
+        {
+            Digest = Convert.ToBase64String(digest),
+            HashType = hash.Replace("-", "", StringComparison.Ordinal),
+            DocId = docId,
+            RevIndex = revIndex,
+        };
+    }
+
+    /// <summary>
+    /// <c>POST /seal/{orgEtsi}/batch</c> (CA, ижил <c>SEAL:&lt;orgEtsi&gt;</c> эрх): 1–<see cref="MaxSealBatch"/> digest-ийг НЭГ
+    /// хүсэлтээр тамгална. Үр дүн: <see cref="SealBatchResult.Signatures"/>[i] нь <paramref name="items"/>[i]-ийн гарын үсэг (ижил
+    /// дараалал), гэрчилгээ нэг удаа. Бүгд эсвэл юу ч үгүй: 400 REQUEST_INVALID <c>"items[i]: …"</c> (буруу/давхардсан digest,
+    /// биеийн хэмжээ &gt; 64 KiB) үед юу ч тамгалагдахгүй; 503 <c>SEAL_BATCH_TIMEOUT</c> (60 с-д дуусаагүй, юу ч тамгалагдаагүй —
+    /// бүхлээр нь эсвэл багаар хуваан дахин илгээнэ; <see cref="EidException.Retryable"/>); 429 RATE_LIMITED — RP-ийн хязгаар
+    /// минутад 300 digest (digest бүрээр тоолно), үлдсэн квотоос том batch бүхлээрээ татгалзагдана (<see cref="EidException.RetryAfter"/>).
+    /// Бусад алдаа (403, 409 <see cref="SealErrorCodes.All"/>, 503 <see cref="EidSealServiceDisabledException"/>) <see cref="SealAsync"/>-тэй
+    /// ижил. Хариуны гарын үсэг бүрийг хариуны гэрчилгээгээр өөрийнх нь digest дээр шалгаж, e-Seal гэрчилгээ мөн эсэхийг тулгана.
+    /// </summary>
+    /// <param name="orgEtsi">NTRMN-…</param>
+    /// <param name="items">1–<see cref="MaxSealBatch"/> digest (<see cref="SealBatchItem"/>).</param>
+    /// <param name="ct">Цуцлалт.</param>
+    /// <exception cref="ArgumentException">items хоосон / <see cref="MaxSealBatch"/>-аас олон, эсвэл нэг item буруу (хүсэлт явахгүй; message "items[i]: …").</exception>
+    /// <exception cref="EidValidationException">Хариу буруу (гарын үсгийн тоо таарахгүй г.м.), гэрчилгээ e-Seal биш, эсвэл гарын үсэг таарсангүй.</exception>
+    public async Task<SealBatchResult> SealBatchAsync(string orgEtsi, IReadOnlyList<SealBatchItem> items, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        if (items.Count is 0 or > MaxSealBatch)
+        {
+            throw new ArgumentException("eid: seal batch: items 1–" + MaxSealBatch + " байх ёстой (" + items.Count + ")", nameof(items));
+        }
+        var wire = new List<SealWireRequest>(items.Count);
+        for (var i = 0; i < items.Count; i++)
+        {
+            try
+            {
+                if (items[i] is not { } it)
+                {
+                    throw new ArgumentException("eid: seal: item хоосон", nameof(items));
+                }
+                var opts = it.DocId is null && it.RevIndex is null ? null : new SealDigestOptions { DocId = it.DocId, RevIndex = it.RevIndex };
+                var w = WireItem(it.Digest, it.HashAlgorithm, opts);
+                if (w.DocId is not null && (!SealRegisterRules.DocId.IsMatch(w.DocId) || w.RevIndex is > 16))
+                {
+                    throw new ArgumentException("eid: seal: docId жижиг үсгийн UUID, revIndex 1–16", nameof(items));
+                }
+                wire.Add(w);
+            }
+            catch (ArgumentException e)
+            {
+                throw new ArgumentException("items[" + i + "]: " + e.Message, nameof(items), e);
+            }
+        }
+        var path = RpRoutes.SealBatch.Expand(orgEtsi);
+        var raw = await _c.Http.PostRawAsync(path, new SealWireBatchRequest { Items = wire }, null, ct).ConfigureAwait(false);
+        var r = EidHttp.Decode<SealWireBatchResponse>(raw, "POST", path);
+        if (r?.Cert?.Value is not { Length: > 0 } certB64 || r.Signatures is null)
+        {
+            throw new EidValidationException(ValidationReasons.ResponseMalformed, "seal batch хариунд signatures/cert алга");
+        }
+        if (r.Signatures.Count != wire.Count)
+        {
+            throw new EidValidationException(ValidationReasons.ResponseMalformed,
+                "seal batch хариуны гарын үсгийн тоо (" + r.Signatures.Count + ") items-тэй (" + wire.Count + ") таарсангүй");
+        }
+        if (!B64.TryDecodeStd(certB64, out var certDer))
+        {
+            throw new EidValidationException(ValidationReasons.ResponseMalformed, "seal cert base64 биш");
+        }
+        ParsedCert cert;
+        try
+        {
+            cert = ParsedCert.Parse(certDer);
+        }
+        catch (FormatException e)
+        {
+            throw new EidValidationException(ValidationReasons.CertMalformed, "seal cert задарсангүй", e);
+        }
+        if (!IsSeal(cert))
+        {
+            throw new EidValidationException(ValidationReasons.SealNotSealCertificate, "хариуны гэрчилгээ e-Seal биш (KeyUsage)");
+        }
+        var sigs = new List<SealBatchSignature>(wire.Count);
+        for (var i = 0; i < wire.Count; i++)
+        {
+            if (r.Signatures[i]?.Value is not { Length: > 0 } sigB64)
+            {
+                throw new EidValidationException(ValidationReasons.ResponseMalformed, "seal batch signatures[" + i + "] хоосон");
+            }
+            if (!B64.TryDecodeStd(sigB64, out var sig))
+            {
+                throw new EidValidationException(ValidationReasons.ResponseMalformed, "seal batch signatures[" + i + "] base64 биш");
+            }
+            if (!VerifyEcdsaDer(cert, items[i].Digest, sig))
+            {
+                throw new EidValidationException(ValidationReasons.SealSignature, "seal batch signatures[" + i + "] digest-тэй таарсангүй");
+            }
+            sigs.Add(new SealBatchSignature { Signature = sig, SignatureAlgorithm = r.Signatures[i]!.SignatureAlgorithm ?? "" });
+        }
+        return new SealBatchResult
+        {
+            OrgEtsi = r.OrgEtsi ?? "",
+            Signatures = sigs,
             Certificate = certDer,
             CertificateLevel = r.Cert!.CertificateLevel ?? "",
             SealedAt = r.SealedAt,
@@ -357,6 +470,77 @@ internal sealed record SealWireRequest
 
     [JsonPropertyName("revIndex")]
     public int? RevIndex { get; init; }
+}
+
+/// <summary><c>POST /seal/{orgEtsi}/batch</c>-ийн бие (CA <c>dto.SealBatchRequest</c>).</summary>
+internal sealed record SealWireBatchRequest
+{
+    [JsonPropertyName("items")]
+    public IReadOnlyList<SealWireRequest> Items { get; init; } = Array.Empty<SealWireRequest>();
+}
+
+/// <summary>CA <c>dto.SealBatchResponse</c>.</summary>
+internal sealed record SealWireBatchResponse
+{
+    [JsonPropertyName("orgEtsi")]
+    public string? OrgEtsi { get; init; }
+
+    [JsonPropertyName("signatures")]
+    public List<SealWireSignature?>? Signatures { get; init; }
+
+    [JsonPropertyName("cert")]
+    public SealWireCert? Cert { get; init; }
+
+    [JsonPropertyName("sealedAt")]
+    public DateTimeOffset SealedAt { get; init; }
+}
+
+/// <summary><see cref="SealService.SealBatchAsync"/>-ийн нэг digest (CA <c>dto.SealBatchItem</c>); талбарууд <see cref="SealService.SealAsync"/>-тэй ижил.</summary>
+public sealed record SealBatchItem
+{
+    /// <summary>Hash-ийн урттай digest.</summary>
+    public byte[] Digest { get; init; } = Array.Empty<byte>();
+
+    /// <summary><see cref="HashAlgorithms"/>; null / "" = SHA-256.</summary>
+    public string? HashAlgorithm { get; init; }
+
+    /// <summary>QR-тэй тамганы баримтын ID (жижиг үсгийн UUID); <see cref="RevIndex"/>-тэй хамт эсвэл аль нь ч үгүй.</summary>
+    public string? DocId { get; init; }
+
+    /// <summary>Гарын үсгийн байрлал (1–16); <see cref="DocId"/>-тэй хамт.</summary>
+    public int? RevIndex { get; init; }
+}
+
+/// <summary><see cref="SealBatchResult.Signatures"/>-ийн нэг элемент.</summary>
+public sealed record SealBatchSignature
+{
+    /// <summary>Digest дээрх ECDSA гарын үсэг (ASN.1 DER).</summary>
+    public byte[] Signature { get; init; } = Array.Empty<byte>();
+
+    /// <summary>ж: ecdsa-with-SHA256.</summary>
+    public string SignatureAlgorithm { get; init; } = "";
+}
+
+/// <summary><c>POST /seal/{orgEtsi}/batch</c>-ийн шалгасан үр дүн: <see cref="Signatures"/>[i] = items[i]-ийн гарын үсэг.</summary>
+public sealed record SealBatchResult
+{
+    /// <summary>NTRMN-…</summary>
+    public string OrgEtsi { get; init; } = "";
+
+    /// <summary>Хүсэлтийн дарааллаар, элемент бүр шалгагдсан.</summary>
+    public IReadOnlyList<SealBatchSignature> Signatures { get; init; } = Array.Empty<SealBatchSignature>();
+
+    /// <summary>Тамгалсан гэрчилгээ (DER), нэг удаа.</summary>
+    public byte[] Certificate { get; init; } = Array.Empty<byte>();
+
+    /// <summary>Гэрчилгээний түвшин.</summary>
+    public string CertificateLevel { get; init; } = "";
+
+    /// <summary>Тамгалсан цаг.</summary>
+    public DateTimeOffset SealedAt { get; init; }
+
+    /// <summary>Серверийн түүхий JSON.</summary>
+    public JsonElement? Raw { get; init; }
 }
 
 /// <summary>CA <c>dto.SealResponse</c>.</summary>
