@@ -183,7 +183,7 @@ PdfSignatureRegistered ok = await client.Pdf.RegisterSignatureAsync(new PdfSigna
   `SummaryAsync`, `ChildrenAsync`.
 - **Байгууллагын тамга (e-Seal)** — `client.Seal.CertificateAsync(orgEtsi)`, `RequestCertificateAsync` /
   `CertificateRequestAsync` / `WaitForCertificateAsync`, `SealAsync(orgEtsi, digest)` (хариуны ECDSA гарын үсэг ба e-Seal
-  профайлыг тулгана), тамганы эрх `RequestGrantAsync` / `GrantStatusAsync` / `WaitForGrantAsync`, `SealService.IsSealCertificate`.
+  профайлыг тулгана), `SealBatchAsync(orgEtsi, items)` (`POST /seal/{orgEtsi}/batch`: 1–100 digest нэг хүсэлтээр, `Signatures[i]` = `items[i]`, гарын үсэг бүр шалгагдана; бүгд эсвэл юу ч үгүй; 429 хязгаар digest бүрээр минутад 300; 503 `SEAL_BATCH_TIMEOUT` давтаж болно), тамганы эрх `RequestGrantAsync` / `GrantStatusAsync` / `WaitForGrantAsync`, `SealService.IsSealCertificate`.
   PDF-ийг тамгалах:
 
   ```csharp
