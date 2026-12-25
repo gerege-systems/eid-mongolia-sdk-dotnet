@@ -374,6 +374,38 @@ public class ValidatorV16Tests
         Assert.Throws<PdfFormatException>(() => PdfDocument.Open(doc).Resolve(default, new ObjPtr(3, 0)));
     }
 
+    /// <summary>n ObjStm: i-р гишүүн (бүхэл 9) i-р агуулагчид, агуулагчийн /Length нь дараагийн гишүүн рүү заана.</summary>
+    private static byte[] LengthChainDoc(int n)
+    {
+        var ms = new MemoryStream();
+        void W(string s) => ms.Write(L(s));
+        W("%PDF-1.5\n%" + new string('x', 300) + "\n");
+        var offs = new long[2 * n + 3];
+        for (int i = 1; i <= n; i++)
+        {
+            offs[n + i] = ms.Length;
+            W($"{n + i} 0 obj\n<< /Type /ObjStm /N 1 /First 7 /Length {(i < n ? $"{i + 1} 0 R" : "9")} >>\nstream\n{i,4} 0 9 \nendstream\nendobj\n");
+        }
+        offs[2 * n + 1] = ms.Length;
+        W($"{2 * n + 1} 0 obj\n<< /Type /Catalog >>\nendobj\n");
+        offs[2 * n + 2] = ms.Length;
+        W($"{2 * n + 2} 0 obj\n<< /Type /XRef /Size {2 * n + 3} /W [1 4 1] /Root {2 * n + 1} 0 R /Length {6 * (2 * n + 3)} >>\nstream\n");
+        for (int id = 0; id < offs.Length; id++)
+        {
+            long f = id >= 1 && id <= n ? n + id : offs[id];
+            ms.Write(new[] { (byte)(id == 0 ? 0 : id <= n ? 2 : 1), (byte)(f >> 24), (byte)(f >> 16), (byte)(f >> 8), (byte)f, (byte)0 });
+        }
+        W($"\nendstream\nendobj\nstartxref\n{offs[2 * n + 2]}\n%%EOF\n");
+        return ms.ToArray();
+    }
+
+    [Fact]
+    public void ObjStmHeaderChainIsBounded()
+    {
+        Assert.Equal(9, PdfDocument.Open(LengthChainDoc(20)).Resolve(default, new ObjPtr(1, 0)).Int64);
+        Assert.Throws<PdfFormatException>(() => PdfDocument.Open(LengthChainDoc(1000)).Resolve(default, new ObjPtr(1, 0)));
+    }
+
     /// <summary>Шахаагүй ObjStm, n гишүүн (бүгд /First-д): Σ хос² ≤ 2^25 → 5 792 зөвшөөрөгдөнө, 5 793 — үгүй.</summary>
     private static byte[] ObjStmDoc(int n)
     {

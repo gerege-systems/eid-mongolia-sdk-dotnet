@@ -34,6 +34,9 @@ internal sealed class PdfDocument
     /// <summary>Яг одоо ачаалж буй объектууд (<see cref="Resolve"/>-ийн мөчлөгийн хамгаалалт).</summary>
     private readonly HashSet<ObjPtr> _loading = new();
 
+    /// <summary>Зэрэг ачаалж буй объектын дээд тоо (Go maxResolveDepth, Java MAX_LOADING).</summary>
+    private const int MaxResolveDepth = 64;
+
     private readonly byte[] _f;
     private readonly Dictionary<ObjPtr, object?> _cache = new();
     private readonly Dictionary<ObjPtr, byte[]> _streamData = new();
@@ -503,7 +506,9 @@ internal sealed class PdfDocument
             if (xr.Ptr != ptr || !xr.InStream && xr.Offset == 0) return default;
             if (!_cache.TryGetValue(ptr, out var obj))
             {
-                // ObjStm-ийн толгой өөрийнхөө гишүүн рүү заавал төгсгөлгүй рекурс болно; .NET stack overflow-г барьж чадахгүй.
+                // ObjStm-ийн толгой өөрийнхөө гишүүн рүү (мөчлөг) эсвэл дараагийн ObjStm-ийн гишүүн рүү (урт гинж) заавал рекурс
+                // гүнзгийрнэ; .NET stack overflow-г барьж чадахгүй.
+                if (_loading.Count >= MaxResolveDepth) throw new PdfFormatException("object stream references nested too deeply");
                 if (!_loading.Add(ptr)) throw new PdfFormatException($"loading {ptr.Id} {ptr.Gen} R: reference cycle");
                 try
                 {

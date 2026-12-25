@@ -7,6 +7,6 @@
   лавлагаа, xref/object stream хэвээр татгалзагдана. API өөрчлөгдөөгүй.
 - **Яагаад:** стандартад зөвшөөрөгдсөн хэлбэр; уншигч эдгээр кодекийг задалдаггүй тул predictor-ийн буфер хуваарилагдахгүй.
 - **Хаана:** `src/GeregeSystems.EidMongolia.Pades/Pdf/Structure.cs`.
-- **Мөн:** уншигч (`PdfDocument.Resolve`) object stream-ийн толгойн лавлагааны мөчлөгт алдаа өгнө (өмнө нь stack overflow процессыг
+- **Мөн:** уншигч (`PdfDocument.Resolve`) object stream-ийн толгойн лавлагааны мөчлөг, 64-өөс урт гинжид алдаа өгнө (өмнө нь stack overflow процессыг
   зогсоож болох байсан).
 - **Шалгасан:** `ValidatorV16Tests.ImageParmsReference` (23 тохиолдол, 4 SDK-д ижил жагсаалт), CI.
