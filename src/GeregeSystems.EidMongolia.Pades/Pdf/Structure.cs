@@ -222,7 +222,16 @@ internal static class Structure
         public bool Dict;
         public bool ExpectKey;
         public string Key = "";
+
+        /// <summary>Массивын дууссан элементийн тоо.</summary>
+        public int N;
     }
+
+    /// <summary>
+    /// Уншигч (PdfDocument.ApplyFilter, Go applyFilter) огт задалдаггүй зургийн кодек: параметрийг нь уншихаас өмнө
+    /// «unknown filter» гэж зогсдог тул /Predictor /Columns-ийн буфер хуваарилагдахгүй.
+    /// </summary>
+    private static bool ImageFilter(string name) => name is "DCTDecode" or "JBIG2Decode" or "CCITTFaxDecode" or "JPXDecode";
 
     /// <summary>
     /// Дээд түвшний толийн /Type /Filter /DecodeParms /N /First; xref stream-д /W ба /Index-ийн бүхэл утгууд (давхар түлхүүрийн
@@ -236,11 +245,30 @@ internal static class Structure
 
         /// <summary>
         /// /DecodeParms-ийн predictor-ийн мөр (Go v0.33.0): ParmsRef — /DecodeParms-ийн дотор ямар ч лавлагаа (xref stream-д
-        /// хориотой); ParmsLibRef — уншигчийн resolve хийдэг лавлагаа (/DecodeParms массивын элемент, параметрийн /Predictor
-        /// /Columns); ColumnsBad — параметрийн /Columns бүхэл биш эсвэл &lt; 1; ColumnsMax — хамгийн их бүхэл /Columns.
+        /// хориотой); ParmsLibRef — уншигчийн resolve хийдэг лавлагаа (параметрийн /Predictor /Columns); ParmsElemRefs —
+        /// лавлагаа болсон /DecodeParms массивын элементүүдийн индекс (<see cref="ParmsElemsOK"/>); ColumnsBad — параметрийн /Columns бүхэл биш эсвэл &lt; 1; ColumnsMax — хамгийн их бүхэл /Columns.
         /// </summary>
         public bool ParmsRef, ParmsLibRef, ColumnsBad;
         public long ColumnsMax;
+        public readonly List<int> ParmsElemRefs = new();
+
+        /// <summary>/Filter массивын нэрс (давхар түлхүүрийн сүүлийнх).</summary>
+        public List<string> FilterNames = new();
+
+        /// <summary>/Filter, /DecodeParms-ийн элементийн индекс найдваргүй (fail-closed).</summary>
+        public bool PairOdd;
+
+        /// <summary>
+        /// Лавлагаа элемент бүрийн /Filter массивын ижил индекст зургийн кодек шууд нэрээр байна (сканнер:
+        /// /Filter [/FlateDecode /DCTDecode] /DecodeParms [null 7 0 R]).
+        /// </summary>
+        public bool ParmsElemsOK()
+        {
+            foreach (int i in ParmsElemRefs)
+                if (PairOdd || i >= FilterNames.Count || !ImageFilter(FilterNames[i])) return false;
+            return true;
+        }
+
         public long First, NCount;
         public List<long> W = new(), Index = new();
         public bool WBad, IndexBad, WSet, IndexSet;
@@ -308,13 +336,14 @@ internal static class Structure
                             if (trailer) Sections++;
                             // Ямар ч stream-ийн (ба толийн) /DecodeParms: /Columns шууд бүхэл 1…2^20, уншигчийн resolve хийдэг
                             // лавлагаагүй (Go v0.33.0).
-                            if (info.ParmsLibRef || info.ColumnsBad || info.ColumnsMax > MaxStreamColumns) throw new PdfStructureException();
+                            if (info.ParmsLibRef || !info.ParmsElemsOK() || info.ColumnsBad || info.ColumnsMax > MaxStreamColumns) throw new PdfStructureException();
                             if (allowStream && !trailer && info.Typ == "XRef") XrefStm(info);
                             if (allowStream && (info.Typ == "ObjStm" || info.Typ == "XRef" || info.Indirect)) ObjStm(l, info);
                             return;
                         }
                         var p = stack[^1];
                         p.ExpectKey = p.Dict;
+                        p.N++;
                         continue;
                     }
                     if (tok == Tok.Name)
@@ -340,7 +369,9 @@ internal static class Structure
                         {
                             info.Filter = ""; // давхар түлхүүрийн сүүлийнх; массивын нэрсийг NoteScalar тоолно (Go 900de73)
                             info.Filters = 0;
+                            info.FilterNames = new List<string>();
                         }
+                        if (stack.Count == 2 && stack[0].Dict && stack[0].Key == "Filter") info.PairOdd = true;
                         if (stack.Count == 1 && stack[0].Dict && stack[0].Key == "W")
                         {
                             info.W = new List<long>();
@@ -379,11 +410,15 @@ internal static class Structure
                                         if (depth >= 2 && stack[0].Dict && stack[0].Key == "DecodeParms")
                                         {
                                             info.ParmsRef = true;
-                                            if ((depth == 2 && !stack[1].Dict) || (stack[depth - 1].Dict && stack[depth - 1].Key is "Predictor" or "Columns"))
-                                                info.ParmsLibRef = true;
+                                            if (depth == 2 && !stack[1].Dict) info.ParmsElemRefs.Add(stack[1].N);
+                                            else if (stack[depth - 1].Dict && stack[depth - 1].Key is "Predictor" or "Columns") info.ParmsLibRef = true;
                                         }
                                         // /Filter [6 0 R] — уншигч Index()-ээр resolve хийж задална (Go 900de73).
-                                        if (stack.Count == 2 && stack[0].Dict && stack[0].Key == "Filter") info.Indirect = true;
+                                        if (stack.Count == 2 && stack[0].Dict && stack[0].Key == "Filter")
+                                        {
+                                            info.Indirect = true;
+                                            info.PairOdd = true;
+                                        }
                                         // /W, /Index-ийн лавлагаа (массив эсвэл элемент) — уншигч resolve хийхгүй, алдаа өгнө.
                                         if (stack.Count is 1 or 2 && stack[0].Dict)
                                         {
@@ -402,6 +437,7 @@ internal static class Structure
                                     }
                                     else if (t3 == Tok.Word && l.Val == "obj")
                                     {
+                                        if (stack.Count > 0 && stack[0].Dict && stack[0].Key is "Filter" or "DecodeParms") info.PairOdd = true;
                                         continue; // давхар `N G obj` — дараагийн утга нь энэ объектын үргэлжлэл
                                     }
                                 }
@@ -423,6 +459,7 @@ internal static class Structure
                 if (stack.Count == 0) return;
                 var f = stack[^1];
                 if (f.Dict) f.ExpectKey = true;
+                else f.N++;
             }
         }
 
@@ -443,6 +480,7 @@ internal static class Structure
                         if (tok == Tok.Name) info.Typ = val;
                         break;
                     case "Filter":
+                        info.FilterNames = new List<string>();
                         if (tok == Tok.Name)
                         {
                             info.Filter = val;
@@ -490,6 +528,15 @@ internal static class Structure
             {
                 info.Filter = val;
                 info.Filters++;
+                info.FilterNames.Add(val);
+            }
+            else if (stack.Count == 2 && stack[0].Dict && stack[0].Key == "Filter")
+            {
+                info.PairOdd = true;
+            }
+            else if (stack.Count == 2 && stack[0].Dict && stack[0].Key == "DecodeParms" && !stack[1].Dict && !(tok == Tok.Word && val == "null"))
+            {
+                info.PairOdd = true;
             }
             else if (stack.Count == 2 && stack[0].Dict && !stack[1].Dict && (stack[0].Key == "W" || stack[0].Key == "Index"))
             {

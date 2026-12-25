@@ -333,6 +333,36 @@ public class ValidatorV16Tests
         Assert.Equal(rejected, Rejected(XrefStmDoc(dict)));
     }
 
+    /// <summary>/DecodeParms массивын лавлагаа зөвхөн зургийн кодекийнх бол зөвшөөрөгдөнө (Go TestCheckStructureImageParmsRef).</summary>
+    [Theory]
+    [InlineData("/Filter [/FlateDecode /DCTDecode] /DecodeParms [null 2 0 R]", false)] // scanner image: Flate + DCT, [null ref]
+    [InlineData("/DecodeParms [null 2 0 R] /Filter [/FlateDecode /DCTDecode]", false)] // /DecodeParms before /Filter
+    [InlineData("/Filter [/JBIG2Decode] /DecodeParms [2 0 R]", false)] // single image codec
+    [InlineData("/Filter [/CCITTFaxDecode /JPXDecode] /DecodeParms [2 0 R 2 0 R]", false)] // CCITT and JPX
+    [InlineData("/Filter [/FlateDecode /DCTDecode] /DecodeParms [<< /Predictor 12 /Columns 8 >> 2 0 R]", false)] // a direct parameter dictionary before the reference
+    [InlineData("/Filter [/FlateDecode /DCTDecode] /DecodeParms [2 0 R null]", true)] // the reference belongs to FlateDecode
+    [InlineData("/Filter [/DCTDecode /FlateDecode] /DecodeParms [2 0 R 2 0 R]", true)] // both elements, one FlateDecode
+    [InlineData("/Filter [/LZWDecode] /DecodeParms [2 0 R]", true)] // other filter name
+    [InlineData("/Filter [/DCT] /DecodeParms [2 0 R]", true)] // abbreviated filter name
+    [InlineData("/DecodeParms [2 0 R]", true)] // no /Filter
+    [InlineData("/Filter /DCTDecode /DecodeParms [2 0 R]", true)] // /Filter is a name
+    [InlineData("/Filter 2 0 R /DecodeParms [2 0 R]", true)] // /Filter is a reference
+    [InlineData("/Filter [2 0 R /DCTDecode] /DecodeParms [null 2 0 R]", true)] // /Filter holds a reference
+    [InlineData("/Filter [null /DCTDecode] /DecodeParms [null 2 0 R]", true)] // /Filter holds a null
+    [InlineData("/Filter [[/FlateDecode] /DCTDecode] /DecodeParms [null 2 0 R]", true)] // /Filter holds an array
+    [InlineData("/Filter [/DCTDecode] /DecodeParms [null 2 0 R]", true)] // more parameters than filters
+    [InlineData("/Filter [/DCTDecode] /Filter [/FlateDecode] /DecodeParms [2 0 R]", true)] // the last duplicate /Filter counts
+    [InlineData("/Filter [/DCTDecode] /Filter null /DecodeParms [2 0 R]", true)] // a duplicate /Filter null
+    [InlineData("/Filter [/FlateDecode /DCTDecode] /DecodeParms [5 2 0 R]", true)] // a scalar parameter element
+    [InlineData("/Filter [/DCTDecode] /DecodeParms [<< /Columns 2 0 R >>]", true)] // /Columns reference beside an image codec
+    [InlineData("/Filter [/DCTDecode] /DecodeParms [<< /Columns 1048577 >>]", true)] // /Columns over the limit beside an image codec
+    [InlineData("/Type /ObjStm /N 1 /First 4 /Filter [/DCTDecode] /DecodeParms [2 0 R]", true)] // /Type /ObjStm
+    [InlineData("/Type /XRef /Size 1 /W [1 1 1] /Filter [/DCTDecode] /DecodeParms [2 0 R]", true)] // /Type /XRef
+    public void ImageParmsReference(string dict, bool rejected)
+    {
+        Assert.Equal(rejected, Rejected(L("%PDF-1.7\n1 0 obj\n<< " + dict + " /Length 4 >>\nstream\nabcd\nendstream\nendobj\n2 0 obj\n<< >>\nendobj\n%%EOF\n")));
+    }
+
     /// <summary>Шахаагүй ObjStm, n гишүүн (бүгд /First-д): Σ хос² ≤ 2^25 → 5 792 зөвшөөрөгдөнө, 5 793 — үгүй.</summary>
     private static byte[] ObjStmDoc(int n)
     {
