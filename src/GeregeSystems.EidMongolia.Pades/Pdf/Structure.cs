@@ -571,6 +571,8 @@ internal static class Structure
                 XrefData(b, p, l.End, info);
                 return;
             }
+            // ObjStm зургийн кодектой байдаггүй; уншигч лавлагааг кодекийн нэрээс өмнө resolve хийнэ (мөчлөг) — fail-closed.
+            if (info.ParmsElemRefs.Count > 0) throw new PdfStructureException();
             if (info.Filters == 0)
             {
                 // Шахаагүй ObjStm — өгөгдөл нь файлын үлдсэн хэсэг (дээд хязгаар); ажлын тооцоонд шууд /Length (байвал).

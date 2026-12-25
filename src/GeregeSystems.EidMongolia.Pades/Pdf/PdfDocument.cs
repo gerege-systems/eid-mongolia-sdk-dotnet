@@ -31,6 +31,9 @@ internal sealed class PdfDocument
     /// <summary>ObjStm бүрийн задалсан өгөгдөл ба толгойн индекс (гишүүн бүрд толгойг эхнээс нь дахин уншихгүй).</summary>
     private readonly Dictionary<ObjPtr, ObjStmIndex> _objStms = new();
 
+    /// <summary>Яг одоо ачаалж буй объектууд (<see cref="Resolve"/>-ийн мөчлөгийн хамгаалалт).</summary>
+    private readonly HashSet<ObjPtr> _loading = new();
+
     private readonly byte[] _f;
     private readonly Dictionary<ObjPtr, object?> _cache = new();
     private readonly Dictionary<ObjPtr, byte[]> _streamData = new();
@@ -500,7 +503,16 @@ internal sealed class PdfDocument
             if (xr.Ptr != ptr || !xr.InStream && xr.Offset == 0) return default;
             if (!_cache.TryGetValue(ptr, out var obj))
             {
-                obj = xr.InStream ? LoadFromObjStm(parent, xr, ptr) : LoadDirect(xr, ptr);
+                // ObjStm-ийн толгой өөрийнхөө гишүүн рүү заавал төгсгөлгүй рекурс болно; .NET stack overflow-г барьж чадахгүй.
+                if (!_loading.Add(ptr)) throw new PdfFormatException($"loading {ptr.Id} {ptr.Gen} R: reference cycle");
+                try
+                {
+                    obj = xr.InStream ? LoadFromObjStm(parent, xr, ptr) : LoadDirect(xr, ptr);
+                }
+                finally
+                {
+                    _loading.Remove(ptr);
+                }
                 _cache[ptr] = obj;
             }
             x = obj;

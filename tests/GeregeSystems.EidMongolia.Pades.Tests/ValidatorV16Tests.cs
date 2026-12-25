@@ -363,6 +363,17 @@ public class ValidatorV16Tests
         Assert.Equal(rejected, Rejected(L("%PDF-1.7\n1 0 obj\n<< " + dict + " /Length 4 >>\nstream\nabcd\nendstream\nendobj\n2 0 obj\n<< >>\nendobj\n%%EOF\n")));
     }
 
+    /// <summary>ObjStm-ийн толгой өөрийнхөө гишүүн рүү заана: уншигч алдаа өгнө (stack overflow процессыг унагах байсан).</summary>
+    [Theory]
+    [InlineData("/Length 3 0 R")]
+    [InlineData("/Filter [/DCTDecode] /DecodeParms [3 0 R]")]
+    public void ObjStmHeaderCycleFails(string dict)
+    {
+        var doc = ValidatePdfHardeningTests.XrefStreamPdf(dict, L("3 0 << >>"), 4);
+        Assert.True(Rejected(doc));
+        Assert.Throws<PdfFormatException>(() => PdfDocument.Open(doc).Resolve(default, new ObjPtr(3, 0)));
+    }
+
     /// <summary>Шахаагүй ObjStm, n гишүүн (бүгд /First-д): Σ хос² ≤ 2^25 → 5 792 зөвшөөрөгдөнө, 5 793 — үгүй.</summary>
     private static byte[] ObjStmDoc(int n)
     {
